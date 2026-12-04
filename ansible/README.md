@@ -7,12 +7,13 @@ source under `/opt/domjudge`.
 ```sh
 ansible-galaxy collection install -r requirements.yml
 cp -R inventories/example inventories/site   # ignored by Git
-# Edit inventories/site/hosts.yml and inventories/site/group_vars/contestants.yml.
+# Edit inventories/site/hosts.yml and the files in inventories/site/group_vars/.
 ansible-playbook -i inventories/site/hosts.yml playbooks/discover.yml
 ```
 
-Keep contestant machines in `contestants` and judge servers in `judgehosts`.
-Use `--limit seat-01` to try a playbook on one machine first.
+Keep contestant machines in `contestants`, judge servers in `judgehosts`, the
+contest DNS server in `dns_servers` and web servers that need a certificate in
+`https_servers`. Use `--limit seat-01` to try a playbook on one machine first.
 
 | Playbook | Use |
 | --- | --- |
@@ -21,7 +22,8 @@ Use `--limit seat-01` to try a playbook on one machine first.
 | `remove-user.yml` | Kill the account's processes, delete its files in `/tmp`, `/var/tmp`, `/var/spool` and `/dev/shm`, then remove it with its home directory. |
 | `install-vscode-extensions.yml` | Install missing extensions for a user. Run before `enable-ufw.yml` blocks the Marketplace. |
 | `setup-netrc.yml` | Write per-host DOMjudge credentials to a user's `~/.netrc`. |
-| `setup-local-dns.yml` | Map a hostname in `/etc/hosts`. A line that already lists the name is replaced as a whole. |
+| `setup-local-dns.yml` | Serve `contest_dns_records` from dnsmasq on `dns_servers` and resolve them on contestants and judgehosts. See [Contest DNS and HTTPS](#contest-dns-and-https). |
+| `setup-ca.yml` | Create the contest CA, install certificates on `https_servers` and trust the CA on contestants and judgehosts. See [Contest DNS and HTTPS](#contest-dns-and-https). |
 | `disable-bluetooth.yml` | Stop and mask Bluetooth. |
 | `enable-ufw.yml` | Replace all UFW rules with the contest policy, one host at a time. |
 | `disable-ufw.yml` | Disable UFW. |
@@ -48,8 +50,64 @@ ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/enabl
   `proto` defaults to `tcp`.
 - `domjudge_run_ids`: judge daemon numbers per judgehost, e.g. `[2, 3]` for
   `domjudge-run-2` and `domjudge-run-3`.
+- `contest_domain`: the domain every contest name sits under. Avoid `.local`,
+  which Ubuntu resolves over mDNS without asking DNS; `.internal` is reserved
+  for private networks.
+- `contest_dns_server`: the address dnsmasq listens on and clients query. It
+  must belong to the `dns_servers` host, and contestants need a UDP port 53
+  entry for it in `ufw_outbound_rules`.
+- `contest_dns_records`: `{name, ip}` records, all under `contest_domain`.
+- `tls_server_names`: names on an `https_servers` host's certificate, all under
+  `contest_domain`.
+- `tls_reload_service`: optional service on an `https_servers` host to reload
+  when its certificate changes, e.g. `nginx`.
+
+The contest variables live in `group_vars/all.yml`. Copy that file from
+`inventories/example` into a site inventory created before it existed.
 
 `setup-netrc.yml` reads a controller-side CSV with the columns
 `ip,oj_username,oj_password`. Rows are matched against each host's
 `ansible_host`, or its inventory name when `ansible_host` is unset. A host
 without a row fails. Keep the CSV out of the repository.
+
+## Contest DNS and HTTPS
+
+Set these up before `enable-ufw.yml` blocks the network:
+
+1. `setup-local-dns.yml` runs dnsmasq on `dns_servers` with
+   `contest_dns_records`, then makes contestants and judgehosts send lookups
+   under `contest_domain` to it and checks that every record resolves. Other
+   lookups keep using the network's DNS servers. dnsmasq answers nothing outside
+   `contest_domain`, so contestants cannot tunnel traffic through it. Records
+   have a TTL of 0: change a record and rerun with `--limit dns_servers` to move
+   every client at once, for example to a standby domserver. Clients must use
+   systemd-resolved, the Ubuntu default. The playbook deletes `/etc/hosts` lines
+   for names under `contest_domain`, which would otherwise override DNS.
+2. `setup-ca.yml` creates the contest CA in `pki/` on the controller (ignored
+   by Git). It installs a certificate for `tls_server_names` on each
+   `https_servers` host as `/etc/ssl/contest/server.crt` and
+   `/etc/ssl/contest/server.key`, renewing it when less than 30 days remain.
+   Contestants and judgehosts trust the CA system-wide, which covers `curl`,
+   the DOMjudge submit client and the judgedaemon. Contestants also trust it in
+   Firefox and in Chrome 132 or later; Chromium is not configured. Restart open
+   browsers to pick it up.
+3. Point the web server at the certificate. For DOMjudge, enable the HTTPS
+   server block in its nginx site configuration with:
+
+   ```nginx
+   ssl_certificate     /etc/ssl/contest/server.crt;
+   ssl_certificate_key /etc/ssl/contest/server.key;
+   ```
+
+   Then give `configure-judgehost.yml` an `https://` API URL using the contest
+   name, such as `https://domjudge.contest.internal/api`.
+4. Check from the contestants:
+
+   ```sh
+   ansible contestants -i inventories/site/hosts.yml -a 'curl -sS -o /dev/null -w "%{http_code}\n" https://domjudge.contest.internal/'
+   ```
+
+The CA carries a name constraint that limits it to `contest_domain`, so even
+its key cannot vouch for any other site. Keep `pki/` private all the same, and
+back it up: without it, the next certificate needs a new CA on every machine.
+Firefox keeps an installed CA in each profile even after the policy is removed.

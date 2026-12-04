@@ -1,18 +1,100 @@
 ---
-- name: Configure a local hosts-file mapping
-  hosts: contestants
+# Serves contest_dns_records from dnsmasq on dns_servers, then sends lookups
+# under contest_domain from contestants and judgehosts to that server.
+- name: Serve the contest DNS records
+  hosts: dns_servers
   gather_facts: false
   become: true
-  vars_prompt:
-    - name: target_ip
-      prompt: "Enter the target IP address (e.g. 192.0.2.20)"
-      private: false
-    - name: target_hostname
-      prompt: "Enter the hostname (e.g. domjudge.example)"
-      private: false
   tasks:
-    - name: Map the hostname in /etc/hosts, replacing any line that already lists it
+    - name: Refuse records outside contest_domain
+      ansible.builtin.assert:
+        that: item.name == contest_domain or item.name.endswith('.' ~ contest_domain)
+        fail_msg: "{{ item.name }} is outside {{ contest_domain }}, so clients would never ask for it."
+        quiet: true
+      loop: "{{ contest_dns_records }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    - name: Install the dnsmasq binary used to validate the configuration
+      ansible.builtin.apt:
+        name: dnsmasq-base
+        state: present
+
+    - name: Create the dnsmasq configuration directory
+      ansible.builtin.file:
+        path: /etc/dnsmasq.d
+        state: directory
+        mode: "0755"
+
+    # Written before the service package so dnsmasq never starts on the
+    # wildcard address, which clashes with the systemd-resolved stub.
+    - name: Write the contest DNS configuration
+      ansible.builtin.template:
+        src: ../templates/dnsmasq-contest.conf.j2
+        dest: /etc/dnsmasq.d/contest.conf
+        mode: "0644"
+        validate: dnsmasq --test --conf-file=%s
+      notify: Restart dnsmasq
+
+    - name: Install the dnsmasq service
+      ansible.builtin.apt:
+        name: dnsmasq
+        state: present
+
+    - name: Start dnsmasq now and at boot
+      ansible.builtin.systemd_service:
+        name: dnsmasq
+        state: started
+        enabled: true
+
+  handlers:
+    - name: Restart dnsmasq
+      ansible.builtin.systemd_service:
+        name: dnsmasq
+        state: restarted
+
+- name: Resolve contest names through the contest DNS server
+  hosts: contestants:judgehosts
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Remove /etc/hosts lines for contest names, which would shadow DNS
       ansible.builtin.lineinfile:
         path: /etc/hosts
-        regexp: '^[^#]*\s{{ target_hostname | regex_escape }}(\s|$)'
-        line: "{{ target_ip }} {{ target_hostname }}"
+        regexp: '^[^#]*\s(\S+\.)?{{ contest_domain | regex_escape }}(\s|$)'
+        state: absent
+
+    - name: Create the systemd-resolved drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/resolved.conf.d
+        state: directory
+        mode: "0755"
+
+    - name: Send lookups under contest_domain to the contest DNS server
+      ansible.builtin.copy:
+        dest: /etc/systemd/resolved.conf.d/contest.conf
+        mode: "0644"
+        content: |
+          # Managed by Ansible (setup-local-dns.yml); local edits are overwritten.
+          [Resolve]
+          DNS={{ contest_dns_server }}
+          Domains=~{{ contest_domain }}
+      notify: Restart systemd-resolved
+
+    - name: Apply the resolver change before checking it
+      ansible.builtin.meta: flush_handlers
+
+    - name: Check that every contest name resolves to its record
+      ansible.builtin.command: getent ahostsv4 {{ item.name }}
+      register: resolved
+      changed_when: false
+      failed_when: resolved.rc != 0 or resolved.stdout.split()[0] != item.ip
+      loop: "{{ contest_dns_records }}"
+      loop_control:
+        label: "{{ item.name }} -> {{ item.ip }}"
+
+  handlers:
+    - name: Restart systemd-resolved
+      ansible.builtin.systemd_service:
+        name: systemd-resolved
+        state: restarted

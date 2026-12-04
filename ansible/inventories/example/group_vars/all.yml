@@ -1,0 +1,11 @@
+---
+# Used by setup-local-dns.yml and setup-ca.yml. Every name must sit under
+# contest_domain: clients send only that domain to the contest DNS server,
+# and the contest CA can only sign names inside it.
+contest_domain: contest.internal
+contest_dns_server: 192.0.2.53
+contest_dns_records:
+  - name: domjudge.contest.internal
+    ip: 192.0.2.40
+  - name: print.contest.internal
+    ip: 192.0.2.41

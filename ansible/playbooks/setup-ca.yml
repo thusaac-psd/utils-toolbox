@@ -1,0 +1,206 @@
+---
+# Creates the contest CA on the controller, installs a certificate signed by it
+# on each https_servers host, and makes contestants and judgehosts trust it.
+# The CA can only sign names under contest_domain (X.509 name constraints).
+- name: Create the contest CA on the controller
+  hosts: https_servers:contestants:judgehosts
+  gather_facts: false
+  vars:
+    pki_dir: &pki_dir "{{ playbook_dir | dirname }}/pki"
+  tasks:
+    - name: Create the CA key and certificate once
+      delegate_to: localhost
+      become: false
+      run_once: true
+      block:
+        - name: Create the controller PKI directory
+          ansible.builtin.file:
+            path: "{{ pki_dir }}"
+            state: directory
+            mode: "0700"
+
+        - name: Create the CA key
+          community.crypto.openssl_privatekey:
+            path: "{{ pki_dir }}/ca.key"
+            mode: "0600"
+
+        - name: Prepare the CA certificate request
+          community.crypto.openssl_csr_pipe:
+            privatekey_path: "{{ pki_dir }}/ca.key"
+            common_name: "Contest CA for {{ contest_domain }}"
+            use_common_name_for_san: false
+            basic_constraints: ["CA:TRUE", "pathlen:0"]
+            basic_constraints_critical: true
+            key_usage: [keyCertSign, cRLSign]
+            key_usage_critical: true
+            name_constraints_permitted: ["DNS:{{ contest_domain }}"]
+            name_constraints_critical: true
+          register: ca_csr
+          changed_when: false
+
+        - name: Self-sign the CA certificate
+          community.crypto.x509_certificate:
+            path: "{{ pki_dir }}/ca.crt"
+            csr_content: "{{ ca_csr.csr }}"
+            privatekey_path: "{{ pki_dir }}/ca.key"
+            provider: selfsigned
+            mode: "0644"
+
+- name: Install the server certificates
+  hosts: https_servers
+  gather_facts: false
+  become: true
+  vars:
+    pki_dir: *pki_dir
+  tasks:
+    - name: Refuse names the contest CA cannot sign
+      ansible.builtin.assert:
+        that: item == contest_domain or item.endswith('.' ~ contest_domain)
+        fail_msg: "{{ item }} is outside {{ contest_domain }}, which the contest CA is limited to."
+        quiet: true
+      loop: "{{ tls_server_names }}"
+
+    - name: Issue the certificate on the controller
+      delegate_to: localhost
+      become: false
+      block:
+        - name: Create the server key
+          community.crypto.openssl_privatekey:
+            path: "{{ pki_dir }}/{{ inventory_hostname }}.key"
+            mode: "0600"
+
+        - name: Check whether the current certificate expires within 30 days
+          community.crypto.x509_certificate_info:
+            path: "{{ pki_dir }}/{{ inventory_hostname }}.crt"
+            valid_at:
+              renewal: "+30d"
+          register: current_certificate
+          failed_when: false
+
+        - name: Prepare the server certificate request
+          community.crypto.openssl_csr_pipe:
+            privatekey_path: "{{ pki_dir }}/{{ inventory_hostname }}.key"
+            common_name: "{{ tls_server_names[0] }}"
+            subject_alt_name: "{{ tls_server_names | map('regex_replace', '^', 'DNS:') }}"
+            extended_key_usage: [serverAuth]
+          register: server_csr
+          changed_when: false
+
+        - name: Sign the server certificate with the contest CA
+          community.crypto.x509_certificate:
+            path: "{{ pki_dir }}/{{ inventory_hostname }}.crt"
+            csr_content: "{{ server_csr.csr }}"
+            provider: ownca
+            ownca_path: "{{ pki_dir }}/ca.crt"
+            ownca_privatekey_path: "{{ pki_dir }}/ca.key"
+            ownca_not_after: +397d
+            force: "{{ not (current_certificate.valid_at.renewal | default(true)) }}"
+            mode: "0644"
+
+    - name: Create the server certificate directory
+      ansible.builtin.file:
+        path: /etc/ssl/contest
+        state: directory
+        mode: "0755"
+
+    - name: Install the server key
+      ansible.builtin.copy:
+        src: "{{ pki_dir }}/{{ inventory_hostname }}.key"
+        dest: /etc/ssl/contest/server.key
+        owner: root
+        mode: "0600"
+      notify: Reload the HTTPS service
+
+    - name: Install the server certificate
+      ansible.builtin.copy:
+        src: "{{ pki_dir }}/{{ inventory_hostname }}.crt"
+        dest: /etc/ssl/contest/server.crt
+        mode: "0644"
+      notify: Reload the HTTPS service
+
+  handlers:
+    - name: Reload the HTTPS service
+      ansible.builtin.systemd_service:
+        name: "{{ tls_reload_service }}"
+        state: reloaded
+      when: tls_reload_service is defined
+
+- name: Trust the contest CA system-wide
+  hosts: contestants:judgehosts
+  gather_facts: false
+  become: true
+  vars:
+    pki_dir: *pki_dir
+  tasks:
+    - name: Add the contest CA to the system trust store
+      ansible.builtin.copy:
+        src: "{{ pki_dir }}/ca.crt"
+        dest: /usr/local/share/ca-certificates/contest-ca.crt
+        mode: "0644"
+      notify: Rebuild the system trust store
+
+  handlers:
+    - name: Rebuild the system trust store
+      ansible.builtin.command: update-ca-certificates
+      changed_when: true
+
+# Browsers keep their own trust stores and ignore the system one on Linux.
+- name: Trust the contest CA in Firefox and Chrome
+  hosts: contestants
+  gather_facts: false
+  become: true
+  vars:
+    pki_dir: *pki_dir
+    firefox_ca_path: /etc/firefox/policies/contest-ca.crt
+  tasks:
+    - name: Create the Firefox and Chrome policy directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: [/etc/firefox/policies, /etc/opt/chrome/policies/managed]
+
+    # The Firefox snap can only read files under /etc/firefox/policies.
+    - name: Copy the CA certificate for Firefox
+      ansible.builtin.copy:
+        src: "{{ pki_dir }}/ca.crt"
+        dest: "{{ firefox_ca_path }}"
+        mode: "0644"
+
+    - name: Create an empty Firefox policy file when there is none
+      ansible.builtin.copy:
+        dest: /etc/firefox/policies/policies.json
+        content: '{"policies": {}}'
+        force: false
+        mode: "0644"
+
+    - name: Read the Firefox policies
+      ansible.builtin.slurp:
+        src: /etc/firefox/policies/policies.json
+      register: firefox_policies
+
+    - name: Add the contest CA to the Firefox policies, keeping the others
+      ansible.builtin.copy:
+        dest: /etc/firefox/policies/policies.json
+        mode: "0644"
+        content: "{{ firefox_policies.content | b64decode | from_json
+                     | combine(contest_ca_policy, recursive=true, list_merge='append_rp')
+                     | to_nice_json }}\n"
+      vars:
+        contest_ca_policy:
+          policies:
+            Certificates:
+              Install: ["{{ firefox_ca_path }}"]
+
+    - name: Trust the contest CA in Chrome for contest_domain only
+      ansible.builtin.copy:
+        dest: /etc/opt/chrome/policies/managed/contest-ca.json
+        mode: "0644"
+        content: "{{ chrome_policy | to_nice_json }}\n"
+      vars:
+        chrome_policy:
+          CACertificatesWithConstraints:
+            - certificate: "{{ lookup('ansible.builtin.file', pki_dir ~ '/ca.crt')
+                               | regex_replace('-----[A-Z ]+-----|\\s', '') }}"
+              constraints:
+                permitted_dns_names: ["{{ contest_domain }}"]

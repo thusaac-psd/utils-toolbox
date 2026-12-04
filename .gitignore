@@ -9,3 +9,4 @@ ansible-key*
 /ansible/inventories/site/
 *.csv
 __pycache__/
+/ansible/pki/
