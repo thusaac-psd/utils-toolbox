@@ -130,7 +130,10 @@ and on the new machine. From the next day on it needs nothing more.
 
 ### Contest end
 
-1. Lock the account, log it out and kill its processes.
+1. Lock the account, log it out and kill its processes. Read the summary
+   line at the end: a machine it could not reach is still unlocked, and its
+   contestant can keep working offline. Reconnect it and rerun with
+   `--limit`; collecting and removing the account refuse it until then.
 2. Collect the files. Set `src_path` to the directory you actually collect.
    Check the summary for machines that failed or where the path was missing; a
    rerun only fills the gaps, and collects again any earlier archive that is
