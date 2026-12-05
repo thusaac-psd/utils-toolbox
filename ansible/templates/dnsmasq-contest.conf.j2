@@ -1,0 +1,16 @@
+# Managed by Ansible (setup-local-dns.yml); local edits are overwritten.
+
+# Listen only on the contest address, leaving loopback port 53 to the
+# systemd-resolved stub. bind-dynamic also copes with the address appearing
+# after dnsmasq starts at boot.
+listen-address={{ contest_dns_server }}
+bind-dynamic
+
+# Answer from the records below only. Forwarding other names upstream would
+# let contestants tunnel traffic through DNS past the firewall.
+no-resolv
+no-hosts
+local=/{{ contest_domain }}/
+{% for record in contest_dns_records %}
+host-record={{ record.name }},{{ record.ip }}
+{% endfor %}

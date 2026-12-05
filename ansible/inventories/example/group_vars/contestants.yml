@@ -7,6 +7,6 @@ ufw_outbound_rules:
     port: 443
   - ip: 192.0.2.41
     port: 631
-  - ip: 192.0.2.53
+  - ip: "{{ contest_dns_server }}"
     port: 53
     proto: udp
