@@ -31,6 +31,7 @@ and web servers that need a certificate in `https_servers`. Use `--limit seat-01
 | `disable-usb-storage.yml` | Stop USB drives, card readers and external disks from working; keyboards and mice are unaffected. See [USB storage](#usb-storage). |
 | `enable-ufw.yml` | Replace all UFW rules with the contest policy, one host at a time. |
 | `disable-ufw.yml` | Disable UFW. |
+| `check.yml` | Check, without changing anything, that every machine is as the contest needs it at a point of the day. See [Checks](#checks). |
 | `collect-files.yml` | Copy a path from every contestant machine to the controller, one archive per machine. See [Collecting files](#collecting-files). |
 | `restore-files.yml` | Unpack one machine's archive on another, for a contestant who moves. See [Moving a contestant](#moving-a-contestant). |
 | `send-file.yml` | Copy a file. Pass `-e dest_owner=...` or `-e dest_mode=...` when needed. |
@@ -93,6 +94,9 @@ ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/enabl
   when its certificate changes, e.g. `nginx`.
 - `contest_ntp_server`: the IPv4 address of the `ntp_servers` host. Contestants
   need a UDP port 123 entry for it in `ufw_outbound_rules`.
+- `check_blocked_targets`, `check_free_space_paths`, `check_min_free_mb`,
+  `check_max_time_offset`: optional settings of `check.yml`; see
+  [Checks](#checks).
 
 The contest variables live in `group_vars/all.yml`. Copy that file from
 `inventories/example` into a site inventory created before it existed.
@@ -140,13 +144,16 @@ Each contest day:
 
 ```sh
 ansible-playbook -i inventories/site/hosts.yml playbooks/discover.yml
+ansible-playbook -i inventories/site/hosts.yml playbooks/check.yml -f 50 -e phase=before -e account=day1
 # A few minutes before the start:
 ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/account-control.yml --limit 'contestants:&reachable' -f 100 -e op=unlock -e account=day1
+ansible-playbook -i inventories/site/hosts.yml playbooks/check.yml -f 50 -e phase=during -e account=day1
 # When the contest ends:
 ansible-playbook -i inventories/site/hosts.yml playbooks/account-control.yml -e op=logout -e account=day1
 ansible-playbook -i inventories/site/hosts.yml playbooks/collect-files.yml -f 50 -e account=day1 -e src_path=/home/day1/contest -e dest_dir=collected/day1
 # Afterwards, before the next day:
 ansible-playbook -i inventories/site/hosts.yml playbooks/remove-user.yml -e user_to_remove=day1
+ansible-playbook -i inventories/site/hosts.yml playbooks/check.yml -f 50 -e phase=after -e account=day1
 ```
 
 Time an unlock of every machine on the practice day and raise `-f` if it is
@@ -295,6 +302,40 @@ so that no clock jumps during a contest.
 It refuses contestants whose `ufw_outbound_rules` lack UDP port 123 to
 `contest_ntp_server`, since `enable-ufw.yml` would otherwise cut them off.
 Installing systemd-timesyncd removes chrony or ntp from a contestant machine.
+
+## Checks
+
+`check.yml` reads the state of every machine, compares it with what the
+contest needs at the `phase` given and changes nothing. It prints one line per
+check, with the machines that have each problem, for example
+`accounts: ok 137 | day1 is locked, not unlocked: seat-017, seat-042, seat-101`,
+then fails every machine with a problem, so the run exits non-zero.
+
+| `phase` | Contest accounts |
+| --- | --- |
+| `setup` | All exist, locked, with no processes. |
+| `before -e account=day1` | `day1` and the later days exist, locked, with no processes; the earlier days are removed. Also right after `op=logout`. |
+| `during -e account=day1` | As `before`, but `day1` is unlocked and may have processes. |
+| `after -e account=day1` | `day1` and the earlier days are removed; the later days are locked. |
+
+| Check | Fails when |
+| --- | --- |
+| `accounts` | An account is not as the table above says, belongs to any group but its own, or has subordinate IDs. |
+| `firewall` | UFW is inactive, does not deny by default in either direction, lacks a rule from `ufw_outbound_rules` or the SSH rule for `ufw_management_network`, or has any other rule. |
+| `dns` | A name in `contest_dns_records` does not resolve to exactly its addresses. |
+| `network` | A TCP destination in `ufw_outbound_rules` cannot be reached, or a destination in `check_blocked_targets` (default `1.1.1.1:443` and `223.5.5.5:443`) or SSH on the next contestant machine in the inventory can. |
+| `https` | A TLS connection to a `tls_server_names` name fails, e.g. because the contest CA is not trusted. |
+| `usb` | The block of `disable-usb-storage.yml` is missing, or `usb_storage` or `uas` is loaded. |
+| `bluetooth` | `bluetooth.service` exists and is not masked. |
+| `time` | The clock is not synchronized, follows another server than `contest_ntp_server`, or is more than `check_max_time_offset` seconds (default 1) off. |
+| `disk` | A path in `check_free_space_paths` (default `/home` and `/tmp`) has less than `check_min_free_mb` MiB (default 1024) free. |
+| `reboot` | Only with `-e "contest_start='2026-12-08 08:00'"`: the machine booted after that time, in its own time zone. |
+
+`dns`, `https`, `time` and `reboot` are left out when there is nothing to
+check. Leave out others with `-e skip=firewall,time`, e.g. during the setup
+before `enable-ufw.yml` has run. The play before it checks that dnsmasq runs
+on `dns_servers` and chrony on `ntp_servers`. Network probes time out after 3
+seconds, so a run takes a few seconds per batch of `-f` machines.
 
 ## USB storage
 

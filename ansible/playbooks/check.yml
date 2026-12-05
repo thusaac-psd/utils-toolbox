@@ -1,0 +1,97 @@
+---
+# Checks, without changing anything, that the machines are as the contest
+# needs them at one point of the day, and prints one line per check across
+# all machines. Every machine with a problem fails, so the run exits non-zero.
+#
+#   -e phase=setup                    after the setup: every contest account locked
+#   -e phase=before -e account=day1   before the start, and again after op=logout:
+#                                     day1 locked, the days before it removed
+#   -e phase=during -e account=day1   during the contest: day1 alone unlocked
+#   -e phase=after -e account=day1    after remove-user.yml: day1 removed too
+#   -e skip=time,https                leave checks out, e.g. before their setup has run
+#   -e "contest_start='2026-12-08 08:00'"  also fail machines booted since then
+#
+# The checks: accounts, firewall, dns, network, https, usb, bluetooth, time,
+# disk and reboot. See README.md for what each one looks at.
+- name: Check the contest servers
+  hosts: dns_servers:ntp_servers
+  gather_facts: false
+  tasks:
+    - name: Check that dnsmasq is running
+      ansible.builtin.command: systemctl is-active dnsmasq
+      changed_when: false
+      when: inventory_hostname in groups['dns_servers'] | default([])
+
+    - name: Check that chrony is running
+      ansible.builtin.command: systemctl is-active chrony
+      changed_when: false
+      when: inventory_hostname in groups['ntp_servers'] | default([])
+
+- name: Check the contestant machines
+  hosts: contestants
+  gather_facts: false
+  become: true
+  vars:
+    contest_account_names: "{{ contest_accounts | map(attribute='name') | list }}"
+    check_phase: "{{ phase | default('') }}"
+    check_skip: "{{ skip | default('') | split(',') | map('trim') | select | list }}"
+    check_contestants: "{{ groups['contestants'] }}"
+    # Each machine tries to reach the next one in the inventory over SSH.
+    check_peer: >-
+      {{ check_contestants[(check_contestants.index(inventory_hostname) + 1) % (check_contestants | length)]
+         if check_contestants | length > 1 else '' }}
+    check_expect:
+      accounts: "{{ contest_account_names | contest_expected_accounts(check_phase, account | default('')) }}"
+      management_network: "{{ ufw_management_network }}"
+      outbound_rules: "{{ ufw_outbound_rules }}"
+      dns_records: "{{ contest_dns_records | default([]) }}"
+      blocked_targets: "{{ check_blocked_targets | default([{'ip': '1.1.1.1', 'port': 443}, {'ip': '223.5.5.5', 'port': 443}]) }}"
+      peer_name: "{{ check_peer }}"
+      peer_address: "{{ (hostvars[check_peer].ansible_host | default(check_peer)) if check_peer else '' }}"
+      tls_names: >-
+        {{ groups['https_servers'] | default([]) | map('extract', hostvars)
+           | map(attribute='tls_server_names', default=[]) | flatten | unique | list }}
+      ntp_server: "{{ contest_ntp_server | default('') }}"
+      max_offset: "{{ check_max_time_offset | default(1.0) }}"
+      min_free_mb: "{{ check_min_free_mb | default(1024) }}"
+      contest_start: "{{ contest_start | default('') }}"
+      skip: "{{ check_skip }}"
+  tasks:
+    - name: Check the arguments
+      ansible.builtin.assert:
+        that: argument_problems | length == 0
+        fail_msg: "{{ argument_problems | join('; ') }}"
+        quiet: true
+      vars:
+        argument_problems: >-
+          {{ check_phase | contest_check_arguments(account | default(''), contest_account_names,
+                                                   check_skip, contest_start | default('')) }}
+      run_once: true
+
+    - name: Read the state of the machine
+      contest_check_probe:
+        accounts: "{{ contest_account_names }}"
+        dns_names: "{{ check_expect.dns_records | map(attribute='name') | unique | list }}"
+        tcp_targets: "{{ check_expect | contest_check_targets if 'network' not in check_skip else [] }}"
+        tls_names: "{{ check_expect.tls_names if 'https' not in check_skip else [] }}"
+        time: "{{ check_expect.ntp_server | length > 0 and 'time' not in check_skip }}"
+        space_paths: "{{ check_free_space_paths | default(['/home', '/tmp']) }}"
+      register: probe
+
+    - name: Compare it with what the contest needs
+      ansible.builtin.set_fact:
+        check_problems: "{{ probe.facts | contest_check_problems(check_expect) }}"
+
+    - name: Summarize the checks on all machines
+      ansible.builtin.debug:
+        msg: >-
+          {{ ansible_play_hosts_all | contest_check_summary(
+               ansible_play_hosts_all | map('extract', hostvars) | map(attribute='check_problems', default=none) | list,
+               ansible_play_hosts_all | difference(ansible_play_hosts)) }}
+      run_once: true
+
+    - name: Fail the machines with problems
+      ansible.builtin.assert:
+        that: check_problems.values() | map('length') | sum == 0
+        fail_msg: "{{ check_problems.values() | flatten | join('; ') }}"
+        quiet: true

@@ -13,6 +13,6 @@ contest_dns_records:
   - name: print.contest.internal
     ip: 192.0.2.41
 
-# Used by sync-time.yml: the IPv4 address of the ntp_servers
+# Used by sync-time.yml and check.yml: the IPv4 address of the ntp_servers
 # host, which every contestant machine keeps its clock in step with.
 contest_ntp_server: 192.0.2.53
