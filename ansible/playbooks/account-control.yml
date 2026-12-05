@@ -131,31 +131,11 @@
       when: op == 'password'
 
     - name: End the account's sessions and kill its processes
+      ansible.builtin.import_tasks: tasks/end-account-sessions.yml
+      vars:
+        account_name: "{{ account }}"
+        account_uid: "{{ account_states[account].uid }}"
       when: op == 'logout' and account_states[account] is not none
-      block:
-        - name: End the account's login sessions
-          ansible.builtin.command: loginctl terminate-user {{ account }}
-          when: account_states[account].logged_in
-          changed_when: true
-          failed_when: false  # The kill below catches whatever is left.
-
-        - name: Kill the account's remaining processes
-          ansible.builtin.command: pkill -KILL -u {{ account_states[account].uid }}
-          register: killed
-          changed_when: killed.rc == 0
-          failed_when: killed.rc > 1
-
-        # Zombies are already dead and only wait for their parent to reap
-        # them. Killing again catches anything that was restarted.
-        - name: Wait until the account has no live processes left
-          ansible.builtin.shell: |
-            pkill -KILL -u {{ account_states[account].uid }}
-            ! ps -o stat= -u {{ account_states[account].uid }} | grep -qv '^Z'
-          register: leftover
-          until: leftover.rc == 0
-          retries: 10
-          delay: 1
-          changed_when: false
 
     - name: Check the result
       when: op != 'status'

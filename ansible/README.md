@@ -21,7 +21,7 @@ contest DNS server in `dns_servers` and web servers that need a certificate in
 | `discover.yml` | Write `discovered.ini` with a `reachable` group and `unreachable_hosts.log`. |
 | `create-accounts.yml` | Create the `contest_accounts` with fixed UIDs, locked. Existing accounts are left alone. See [Contest accounts](#contest-accounts). |
 | `account-control.yml` | Show, unlock, lock, log out or set the password of a contest account. See [Contest accounts](#contest-accounts). |
-| `remove-user.yml` | Kill the account's processes, delete its files in `/tmp`, `/var/tmp`, `/var/spool` and `/dev/shm`, then remove it with its home directory. |
+| `remove-user.yml` | Remove a contest account, its home directory and every other file its UID owns, then check that nothing is left. See [Removing an account](#removing-an-account). |
 | `install-vscode-extensions.yml` | Install missing extensions for a user. Run before `enable-ufw.yml` blocks the Marketplace. |
 | `setup-netrc.yml` | Write per-host DOMjudge credentials to a user's `~/.netrc`. |
 | `setup-local-dns.yml` | Serve `contest_dns_records` from dnsmasq on `dns_servers` and resolve them on contestants and judgehosts. See [Contest DNS and HTTPS](#contest-dns-and-https). |
@@ -130,12 +130,41 @@ ansible-playbook -i inventories/site/hosts.yml playbooks/discover.yml
 ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/account-control.yml --limit 'contestants:&reachable' -f 100 -e op=unlock -e account=day1
 # When the contest ends:
 ansible-playbook -i inventories/site/hosts.yml playbooks/account-control.yml -e op=logout -e account=day1
+# Afterwards, before the next day:
+ansible-playbook -i inventories/site/hosts.yml playbooks/remove-user.yml -e user_to_remove=day1
 ```
 
 Time an unlock of every machine on the practice day and raise `-f` if it is
 too slow; a macOS controller may need a higher `ulimit -n` for many forks.
 `-e new_password=...` skips the password prompt but leaves the password in the
 shell history.
+
+### Removing an account
+
+End the contest for the account with `account-control.yml -e op=logout` first.
+`remove-user.yml` stops on every machine at once, removing nothing, if the
+account is still unlocked or someone is logged in to it anywhere, so a
+mistyped name during a contest cannot wipe the contestants' work.
+
+Otherwise it deletes the account's crontab, stops its lingering user
+services, ends its sessions, kills its processes and removes the account with
+its home directory. Next it searches every local writable filesystem (ext4, xfs,
+btrfs, tmpfs and the like, including `/tmp`, `/var/tmp`, `/dev/shm`,
+`/dev/mqueue`, `/var/crash` and `/run/lock`) for files the account's UID still
+owns, deletes them, searches again and fails the machine if anything is left.
+Paths it removed outside the home directory are shown per machine, and a last
+line sums up all machines.
+
+The search never crosses into another filesystem and never removes a mount
+point, so network shares, removable media under `/media`, read-only
+filesystems and other users' `/run/user` directories are left alone. It reads
+the whole disk twice, which can take a minute on each machine.
+
+A directory the account created stays if it holds files of another user; the
+run fails and names it so that you can look before deleting it by hand.
+Rerunning is safe: once the account is gone, the playbook still clears its
+configured UID, unless another account holds that UID. `create-accounts.yml`
+would recreate the account empty and locked.
 
 ## Contest DNS and HTTPS
 

@@ -1,4 +1,4 @@
-"""Filters for create-accounts.yml and account-control.yml.
+"""Filters for create-accounts.yml, account-control.yml and remove-user.yml.
 
 Account states come from the script in account-control.yml: a mapping from
 account name to None (no such account) or to its uid, password status as
@@ -119,6 +119,25 @@ def contest_access_summary(hosts, states, names, failed):
     return lines
 
 
+def contest_wipe_summary(hosts, results, account, failed):
+    """Summarize remove-user.yml across machines.
+
+    results lists each host's contest_owned_files result, or None.
+    """
+    failed = list(failed)
+    lines = [f"{account} and its files are gone from {len(hosts) - len(failed)} of {len(hosts)} machines"]
+    stray = [f"{host} ({result['removed_count']})" for host, result in zip(hosts, results)
+             if result and result.get("removed_count")]
+    if stray:
+        lines.append(f"files outside the home directory removed on {len(stray)}: {_host_list(stray)}")
+    unreadable = [host for host, result in zip(hosts, results) if result and result.get("errors")]
+    if unreadable:
+        lines.append(f"find could not read some paths on {len(unreadable)}: {_host_list(unreadable)}")
+    if failed:
+        lines.append(f"failed or unreachable ({len(failed)}): {_host_list(failed)}")
+    return lines
+
+
 class FilterModule:
     def filters(self):
         return {
@@ -126,4 +145,5 @@ class FilterModule:
             "contest_lock_changes": contest_lock_changes,
             "contest_access_problems": contest_access_problems,
             "contest_access_summary": contest_access_summary,
+            "contest_wipe_summary": contest_wipe_summary,
         }

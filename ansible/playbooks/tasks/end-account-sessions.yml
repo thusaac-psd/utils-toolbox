@@ -1,0 +1,33 @@
+---
+# Ends every session of account_name and kills every process of account_uid.
+# Used by account-control.yml (logout) and remove-user.yml.
+
+# A lingering user's services start at boot without anyone logging in.
+- name: Stop the account's user services from starting without a login
+  ansible.builtin.command: loginctl disable-linger {{ account_name }}
+  args:
+    removes: /var/lib/systemd/linger/{{ account_name }}
+
+- name: End the account's login sessions
+  ansible.builtin.command: loginctl terminate-user {{ account_name }}
+  register: terminated
+  changed_when: terminated.rc == 0
+  failed_when: false  # Fails when nobody is logged in; the kill below catches the rest.
+
+# Zombies are already dead and only wait for their parent to reap them.
+# Killing again catches anything that was restarted.
+- name: Kill the account's processes until none is left alive
+  ansible.builtin.shell: |
+    pkill -KILL -u {{ account_uid }}
+    ! ps -o stat= -u {{ account_uid }} | grep -qv '^Z'
+  register: leftover
+  until: leftover.rc == 0
+  retries: 10
+  delay: 1
+  changed_when: false
+
+# logind does this on its own once the last session closes, but only some time
+# later; stopping them now unmounts /run/user/<uid> before anything else runs.
+- name: Stop the account's service manager and remove its runtime directory
+  ansible.builtin.command: systemctl stop user@{{ account_uid }}.service user-runtime-dir@{{ account_uid }}.service
+  changed_when: false
