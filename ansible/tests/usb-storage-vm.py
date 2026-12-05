@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests playbooks/disable-usb-storage.yml on Ubuntu VMs with emulated USB devices.
+"""Tests disable-usb-storage.yml and enable-usb-storage.yml on Ubuntu VMs with emulated USB devices.
 
 Each release boots in QEMU from the official cloud image with a USB keyboard,
 a USB tablet, a USB stick and a UAS disk attached, then goes through:
@@ -14,7 +14,12 @@ a USB tablet, a USB stick and a UAS disk attached, then goes through:
             readable after a reboot, so the reboot check can fail
   heal      the playbook rebuilds that initramfs, and the block holds after
             another reboot
-  undo      the README's undo commands make a new stick work again
+  enable    enable-usb-storage.yml makes the drives left plugged in readable
+            and rebuilds the initramfs without the block; a second run
+            changes nothing
+  restale   with the blocked initramfs put back, it rebuilds that again
+  replug    a stick plugged in afterwards works, and so do all four drives
+            after a reboot
 
 Run it from the ansible directory, for example:
 
@@ -45,7 +50,9 @@ from pathlib import Path
 
 ANSIBLE_DIR = Path(__file__).resolve().parent.parent
 CACHE = ANSIBLE_DIR / "tests" / ".cache"
-PLAYBOOK = "playbooks/disable-usb-storage.yml"
+DISABLE = "playbooks/disable-usb-storage.yml"
+ENABLE = "playbooks/enable-usb-storage.yml"
+BLOCK_IN_INITRAMFS = "etc/modprobe.d/contest-usb-storage.conf"
 RELEASES = {"focal": "20.04", "jammy": "22.04", "noble": "24.04"}
 MIB = 1024 * 1024
 # Each emulated disk gets its own size so that the guest's disks can be told
@@ -222,7 +229,6 @@ class VM:
         self.key = work / "id_ed25519"
         self.inventory = work / "inventory.yml"
         self.ansible_playbook = ansible_playbook
-        self.ansible = str(Path(ansible_playbook).with_name("ansible"))
         self.runs = 0
         self.process = None
         self.qmp = None
@@ -382,11 +388,16 @@ class VM:
         (self.work / f"ansible-{self.runs}.log").write_text(" ".join(command) + "\n\n" + result.stdout)
         return result
 
-    def playbook(self):
+    def playbook(self, playbook=DISABLE):
         """Runs the playbook; returns its exit code, output and changed count."""
-        result = self.ansible_run([self.ansible_playbook, "-i", str(self.inventory), PLAYBOOK])
+        result = self.ansible_run([self.ansible_playbook, "-i", str(self.inventory), playbook])
         recap = re.search(r"changed=(\d+)", result.stdout)
         return result.returncode, result.stdout, int(recap.group(1)) if recap else None
+
+    def initramfs_blocked(self, kernel):
+        """Whether the kernel's initramfs carries the block."""
+        out = self.ssh(f"lsinitramfs /boot/initrd.img-{kernel} | grep -cxF {BLOCK_IN_INITRAMFS}", check=False)
+        return out.strip() != "0"
 
 
 def expect(condition, message, state=None):
@@ -464,16 +475,42 @@ def test_release(vm, log):
     expect(not s.modules and not s.disks and s.hid == 2, "heal: the block should hold after a reboot", s)
     log("heal: initramfs rebuilt, block holds after reboot")
 
-    for args in (["-b", "-m", "ansible.builtin.file", "-a",
-                  "path=/etc/modprobe.d/contest-usb-storage.conf state=absent"],
-                 ["-b", "-a", "update-initramfs -u -k all"]):
-        result = vm.ansible_run([vm.ansible, "contestants", "-i", str(vm.inventory), *args])
-        expect(result.returncode == 0, f"undo: README command failed; see {vm.work}/ansible-{vm.runs}.log")
-    vm.plug("stick3")
+    plugged = {"stick1", "uas", "stick2"}
+    expect(vm.initramfs_blocked(kernel), "enable: the initramfs should carry the block before enabling")
+    vm.ssh(f"cp /boot/initrd.img-{kernel} /var/tmp/initrd.blocked")
+    rc, out, _ = vm.playbook(ENABLE)
+    rebuilt = re.search(r"TASK \[Rebuild[^\n]*\n(changed: [^\n]*\n)+", out)
     # usb-storage waits a moment after binding before it looks for disks.
+    s = vm.wait_for(lambda s: set(s.disks) == plugged)
+    expect(rc == 0 and rebuilt, f"enable: the playbook should rebuild the initramfs; see {vm.work}/ansible-{vm.runs}.log", s)
+    expect(not s.block and s.modules == {"usb_storage", "uas"}, "enable: the block should be gone and both drivers loaded", s)
+    expect(set(s.disks) == plugged, "enable: the drives left plugged in should appear again", s)
+    expect(s.hid == 2, "enable: keyboard and tablet should stay on usbhid", s)
+    expect(not vm.initramfs_blocked(kernel), "enable: the initramfs should no longer carry the block")
+    marker = vm.ssh(f"mount -o ro /dev/{s.disks['stick1']} /mnt && cat /mnt/marker; umount /mnt").strip()
+    expect(marker == "contest", f"enable: expected to read the stick's file, got {marker!r}", s)
+    log("enable: block removed, drives left plugged in readable, initramfs rebuilt without the block")
+
+    rc, out, changed = vm.playbook(ENABLE)
+    expect(rc == 0 and changed == 0, f"enable: a rerun should change nothing, got changed={changed}")
+    log("enable: rerun changed=0")
+
+    vm.ssh(f"cp /var/tmp/initrd.blocked /boot/initrd.img-{kernel}")
+    rc, out, changed = vm.playbook(ENABLE)
+    rebuilt = re.search(r"TASK \[Rebuild[^\n]*\n(changed: [^\n]*\n)+", out)
+    expect(rc == 0 and changed == 1 and rebuilt and not vm.initramfs_blocked(kernel),
+           f"restale: only the blocked initramfs should be rebuilt, got changed={changed}; "
+           f"see {vm.work}/ansible-{vm.runs}.log")
+    log("restale: blocked initramfs rebuilt, nothing else changed")
+
+    vm.plug("stick3")
     s = vm.wait_for(lambda s: "stick3" in s.disks)
-    expect("usb_storage" in s.modules and "stick3" in s.disks, "undo: a new stick should work again", s)
-    log("undo: README commands restore USB storage")
+    expect("stick3" in s.disks, "replug: a new stick should work", s)
+    vm.reboot()
+    s = vm.wait_for(lambda s: set(s.disks) == plugged | {"stick3"})
+    expect(set(s.disks) == plugged | {"stick3"}, "replug: all four drives should work after a reboot", s)
+    expect(s.hid == 2, "replug: keyboard and tablet should be on usbhid", s)
+    log("replug: a new stick works, and all four drives after a reboot")
 
 
 def main():

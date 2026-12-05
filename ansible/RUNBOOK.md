@@ -150,6 +150,8 @@ self-built CA.
 ## Not needed this time
 
 - `setup-netrc.yml`, `configure-judgehost.yml`: DOMjudge only.
+- `enable-usb-storage.yml`: undoes `disable-usb-storage.yml`; needed only to
+  let USB drives work again after the contest.
 - `setup-local-dns.yml`: needed only if you switch to resolving names with a
   DNS server; don't use it together with `setup-hosts-file.yml`.
 

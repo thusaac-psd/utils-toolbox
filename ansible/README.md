@@ -30,6 +30,7 @@ and web servers that need a certificate in `https_servers`. Use `--limit seat-01
 | `sync-time.yml` | Serve time from `ntp_servers` and keep the contestant machines' clocks in step with it. See [Time](#time). |
 | `disable-bluetooth.yml` | Stop and mask Bluetooth. |
 | `disable-usb-storage.yml` | Stop USB drives, card readers and external disks from working; keyboards and mice are unaffected. See [USB storage](#usb-storage). |
+| `enable-usb-storage.yml` | Undo `disable-usb-storage.yml`, drives left plugged in included. See [USB storage](#usb-storage). |
 | `enable-ufw.yml` | Replace all UFW rules with the contest policy, one host at a time. |
 | `disable-ufw.yml` | Disable UFW. |
 | `check.yml` | Check, without changing anything, that every machine is as the contest needs it at a point of the day. See [Checks](#checks). |
@@ -392,23 +393,24 @@ laptops connect over PCI rather than USB, or root, who can load the drivers
 by hand, so contest accounts must not have `sudo`. Collect phones at the
 door.
 
-To allow USB storage again, remove the block and rebuild the initramfs:
-
-```sh
-ansible contestants -i inventories/site/hosts.yml -b -m ansible.builtin.file -a 'path=/etc/modprobe.d/contest-usb-storage.conf state=absent'
-ansible contestants -i inventories/site/hosts.yml -b -a 'update-initramfs -u -k all'
-```
-
-Drives work again as soon as the first command has run.
+To allow USB storage again, run `enable-usb-storage.yml`. It removes the
+block and loads the drivers, so drives work again at once, those left plugged
+in included. It then rebuilds each initramfs that still carries the block,
+which would keep the drivers from loading early in the boot, as booting from
+a USB disk needs. As with `disable-usb-storage.yml`, a rerun rebuilds only
+the images a failed run left behind. Afterwards `check.yml` fails the `usb` check; leave it out
+with `-e skip=usb`.
 
 ### Testing the block
 
 `tests/usb-storage-vm.py` boots Ubuntu 20.04 and 24.04 in QEMU with an
 emulated USB keyboard, tablet, stick and UAS disk, and checks the playbook
 against what a contest machine goes through: a mounted stick, drives left
-plugged in, a stick plugged in afterwards, a reboot with sticks plugged in, a
-stale initramfs and the undo commands above. It also shows that a stale
-initramfs really does let a stick through at boot, so that check can fail.
+plugged in, a stick plugged in afterwards, a reboot with sticks plugged in and
+a stale initramfs. It also shows that a stale initramfs really does let a
+stick through at boot, so that check can fail. Then it runs
+`enable-usb-storage.yml` with the drives still plugged in, again with a stale
+initramfs, and reboots with all four drives.
 It needs QEMU, OpenSSH and xorriso (`brew install qemu xorriso`) and downloads
 each cloud image, about 600 MB, once into `tests/.cache`:
 
@@ -416,7 +418,7 @@ each cloud image, about 600 MB, once into `tests/.cache`:
 python3 tests/usb-storage-vm.py --ansible-playbook ~/ansible-2.19/bin/ansible-playbook
 ```
 
-On Apple silicon each release takes under two minutes. Emulated devices
+On Apple silicon each release takes about two minutes. Emulated devices
 behave better than real ones, so still try the playbook on one real machine
 with a drive plugged in (`--limit seat-01`) and compare
 `ls /sys/bus/usb/drivers/usbhid/` before and after to see that keyboards and

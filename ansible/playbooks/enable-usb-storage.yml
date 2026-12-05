@@ -1,0 +1,61 @@
+---
+# Undoes disable-usb-storage.yml: USB drives, USB card readers and external
+# disks work again on contestant machines, those left plugged in included.
+- name: Allow USB storage on contestant machines
+  hosts: contestants
+  gather_facts: false
+  become: true
+  vars:
+    usb_storage_conf: /etc/modprobe.d/contest-usb-storage.conf
+    # Prints the version of each bootable kernel whose initramfs still carries
+    # the block. The initramfs holds the drivers, so with the block in it they
+    # cannot load early in the boot, which booting from a USB disk needs.
+    initramfs_block_script: |
+      for kernel in /boot/vmlinuz-*; do
+        version=${kernel#/boot/vmlinuz-}
+        [ -e "/boot/initrd.img-$version" ] || continue
+        if lsinitramfs "/boot/initrd.img-$version" | grep -qxF {{ usb_storage_conf[1:] | quote }}; then
+          echo "$version"
+        fi
+      done
+  tasks:
+    - name: Remove the block on the USB storage drivers
+      ansible.builtin.file:
+        path: "{{ usb_storage_conf }}"
+        state: absent
+
+    # A drive plugged in from now on loads the drivers by itself, but the
+    # drives left plugged in since the block wait for them. Loading them binds
+    # those drives, and fails if anything else still keeps the drivers out.
+    - name: Load the USB storage drivers
+      ansible.builtin.shell: |
+        [ -e /sys/module/usb_storage ] && [ -e /sys/module/uas ] && exit 0
+        modprobe -a usb_storage uas && echo loaded
+      register: loaded
+      changed_when: loaded.stdout == 'loaded'
+
+    - name: Find the initramfs images that carry the block
+      ansible.builtin.shell: "{{ initramfs_block_script }}"
+      register: initramfs_before
+      changed_when: false
+
+    # The check, not a handler, decides which images to rebuild, so an image
+    # a failed run left behind is still rebuilt on the next run.
+    - name: Rebuild the initramfs images that carry the block
+      ansible.builtin.command: update-initramfs -u -k {{ item }}
+      loop: "{{ initramfs_before.stdout_lines }}"
+      changed_when: true
+
+    - name: Find initramfs images that still carry the block
+      ansible.builtin.shell: "{{ initramfs_block_script }}"
+      register: initramfs_after
+      changed_when: false
+
+    - name: Fail if an initramfs still carries the block
+      ansible.builtin.assert:
+        that: initramfs_after.stdout_lines | length == 0
+        fail_msg: >-
+          The initramfs of kernel {{ initramfs_after.stdout_lines | join(', ') }}
+          still carries the block, so the USB storage drivers cannot load early
+          in the boot.
+        quiet: true

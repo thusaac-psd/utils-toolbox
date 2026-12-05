@@ -127,6 +127,7 @@ Day 3 的结束流程跑完后，`check.yml -f 50 -e phase=after -e account=day3
 ## 这次用不到的
 
 - `setup-netrc.yml`、`configure-judgehost.yml`：DOMjudge 专用。
+- `enable-usb-storage.yml`：撤销 `disable-usb-storage.yml`，只在赛后要恢复 U 盘时才用。
 - `setup-local-dns.yml`：只在改用 DNS 服务器解析时才需要，不要和 `setup-hosts-file.yml`
   同时用。
 
