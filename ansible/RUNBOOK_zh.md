@@ -83,7 +83,7 @@ ansible-playbook -i inventories/site/hosts.yml playbooks/check.yml -f 50 -e phas
 | 某台登不进 | `account-control.yml --limit seat-017 -e op=status`，再 `-e op=unlock -e account=day1` |
 | 卡死或 fork bomb | 对这台先 `-e op=logout` 再 `-e op=unlock` |
 | 违规或提前离场 | `--limit` 加 `-e op=lock` 或 `-e op=logout` |
-| 换到备用机 | 见下面的命令；换座记录（旧机 → 新机）手记 |
+| 换到备用机 | 见下面的命令，最后清空旧机；换座记录（旧机 → 新机）手记 |
 | web server 换地址 | 改 `contest_dns_records`，对全部选手机重跑 `setup-hosts-file.yml`；新地址要已在防火墙白名单里 |
 | 发勘误或补充文件 | `send-file.yml -e dest_owner=day1` |
 | 临时执行命令 | `run-command.yml` |
@@ -96,6 +96,18 @@ ansible-playbook -i inventories/site/hosts.yml playbooks/check.yml -f 50 -e phas
 ansible-playbook -i inventories/site/hosts.yml playbooks/collect-files.yml --limit seat-017 -e live=true -e src_path=/home/day1/contest -e dest_dir=collected/day1-moves
 ansible-playbook -i inventories/site/hosts.yml playbooks/restore-files.yml --limit seat-140 -e account=day1 -e src_path=/home/day1/contest -e archive=collected/day1-moves/seat-017.tar.gz
 ```
+
+然后清空旧机：在旧机上让 `day1` 下线，再删掉这个账号和它名下的所有文件，家目录和留在 `/tmp`
+里的文件都在内。两条命令都必须带 `--limit`，不带的话登出会结束所有机器上的比赛。没先登出时
+`remove-user.yml` 会拒绝执行。
+
+```sh
+ansible-playbook -i inventories/site/hosts.yml playbooks/account-control.yml --limit seat-017 -e op=logout -e account=day1
+ansible-playbook -i inventories/site/hosts.yml playbooks/remove-user.yml --limit seat-017 -e user_to_remove=day1
+```
+
+旧机当天不再使用。赛中检查会对它报 `day1 is missing`，当天收卷时它会失败并提示
+`day1 does not exist here`；它的文件在 `collected/day1-moves` 和新机上。从第二天起不用再做什么。
 
 ### 结束
 

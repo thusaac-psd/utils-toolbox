@@ -251,6 +251,19 @@ the account afterwards and keep the modes they had. Keep a note of which
 machine each contestant moved from: at the end of the day both machines are
 collected under their own names.
 
+Then clear the old machine with `account-control.yml` and `remove-user.yml`,
+both limited to it; without the limit the logout would end the contest on
+every machine:
+
+```sh
+ansible-playbook -i inventories/site/hosts.yml playbooks/account-control.yml --limit seat-017 -e op=logout -e account=day1
+ansible-playbook -i inventories/site/hosts.yml playbooks/remove-user.yml --limit seat-017 -e user_to_remove=day1
+```
+
+The account is then missing on the old machine for the rest of the day, so
+`check.yml` reports it there and its end-of-day collection fails. The later
+days' accounts are still there, so it needs nothing more from the next day on.
+
 ## Contest DNS and HTTPS
 
 Set these up before `enable-ufw.yml` blocks the network:

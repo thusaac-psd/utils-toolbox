@@ -98,7 +98,7 @@ ansible-playbook -i inventories/site/hosts.yml playbooks/check.yml -f 50 -e phas
 | Can't log in on a machine | `account-control.yml --limit seat-017 -e op=status`, then `-e op=unlock -e account=day1` |
 | Machine frozen or fork bomb | On that machine, `-e op=logout` first, then `-e op=unlock` |
 | Rule violation or leaving early | `--limit` with `-e op=lock` or `-e op=logout` |
-| Move to a spare machine | See the commands below; record the move (old machine → new machine) by hand |
+| Move to a spare machine | See the commands below, which end by clearing the old machine; record the move (old machine → new machine) by hand |
 | A web server changes address | Update `contest_dns_records` and rerun `setup-hosts-file.yml` on all contestant machines; the new address must already be on the firewall allowlist |
 | Send errata or extra files | `send-file.yml -e dest_owner=day1` |
 | Run a one-off command | `run-command.yml` |
@@ -112,6 +112,21 @@ restore them on the spare, seat-140.
 ansible-playbook -i inventories/site/hosts.yml playbooks/collect-files.yml --limit seat-017 -e live=true -e src_path=/home/day1/contest -e dest_dir=collected/day1-moves
 ansible-playbook -i inventories/site/hosts.yml playbooks/restore-files.yml --limit seat-140 -e account=day1 -e src_path=/home/day1/contest -e archive=collected/day1-moves/seat-017.tar.gz
 ```
+
+Then clear the old machine: log `day1` out there and remove it with every
+file it owns, its home directory and the files it left in `/tmp` included.
+Both commands must carry `--limit`: without it, the logout ends the contest
+on every machine. `remove-user.yml` refuses to start until the logout has run.
+
+```sh
+ansible-playbook -i inventories/site/hosts.yml playbooks/account-control.yml --limit seat-017 -e op=logout -e account=day1
+ansible-playbook -i inventories/site/hosts.yml playbooks/remove-user.yml --limit seat-017 -e user_to_remove=day1
+```
+
+Leave the old machine unused for the rest of the day. The during-contest check
+reports `day1 is missing` on it, and at the end of the day its collection
+fails with `day1 does not exist here`; its files are in `collected/day1-moves`
+and on the new machine. From the next day on it needs nothing more.
 
 ### Contest end
 
