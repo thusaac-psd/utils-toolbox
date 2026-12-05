@@ -13,8 +13,8 @@ ansible-playbook -i inventories/site/hosts.yml playbooks/discover.yml
 ```
 
 Keep contestant machines in `contestants`, judge servers in `judgehosts`, the
-contest DNS server in `dns_servers` and web servers that need a certificate in
-`https_servers`. Use `--limit seat-01` to try a playbook on one machine first.
+contest DNS server in `dns_servers`, the contest time server in `ntp_servers`
+and web servers that need a certificate in `https_servers`. Use `--limit seat-01` to try a playbook on one machine first.
 
 | Playbook | Use |
 | --- | --- |
@@ -26,6 +26,7 @@ contest DNS server in `dns_servers` and web servers that need a certificate in
 | `setup-netrc.yml` | Write per-host DOMjudge credentials to a user's `~/.netrc`. |
 | `setup-local-dns.yml` | Serve `contest_dns_records` from dnsmasq on `dns_servers` and resolve them on contestants and judgehosts. See [Contest DNS and HTTPS](#contest-dns-and-https). |
 | `setup-ca.yml` | Create the contest CA, install certificates on `https_servers` and trust the CA on contestants and judgehosts. See [Contest DNS and HTTPS](#contest-dns-and-https). |
+| `sync-time.yml` | Serve time from `ntp_servers` and keep the contestant machines' clocks in step with it. See [Time](#time). |
 | `disable-bluetooth.yml` | Stop and mask Bluetooth. |
 | `disable-usb-storage.yml` | Stop USB drives, card readers and external disks from working; keyboards and mice are unaffected. See [USB storage](#usb-storage). |
 | `enable-ufw.yml` | Replace all UFW rules with the contest policy, one host at a time. |
@@ -88,6 +89,8 @@ ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/enabl
   `contest_domain`.
 - `tls_reload_service`: optional service on an `https_servers` host to reload
   when its certificate changes, e.g. `nginx`.
+- `contest_ntp_server`: the IPv4 address of the `ntp_servers` host. Contestants
+  need a UDP port 123 entry for it in `ufw_outbound_rules`.
 
 The contest variables live in `group_vars/all.yml`. Copy that file from
 `inventories/example` into a site inventory created before it existed.
@@ -219,6 +222,22 @@ The CA carries a name constraint that limits it to `contest_domain`, so even
 its key cannot vouch for any other site. Keep `pki/` private all the same, and
 back it up: without it, the next certificate needs a new CA on every machine.
 Firefox keeps an installed CA in each profile even after the policy is removed.
+
+## Time
+
+`sync-time.yml` installs chrony on the `ntp_servers` host and lets it serve
+time to every address. It keeps whatever upstream sources chrony has, and with
+`local stratum 10` it serves its own clock when none is reachable, so the
+machines agree with each other even offline. On contestants and judgehosts
+it makes systemd-timesyncd follow `contest_ntp_server` and nothing else, the
+built-in fallback servers included, and waits up to a minute until each clock
+has synchronized with it; timesyncd steps a clock that is far off at once.
+Run it before the practice day, after the time server has the right time,
+so that no clock jumps during a contest.
+
+It refuses contestants whose `ufw_outbound_rules` lack UDP port 123 to
+`contest_ntp_server`, since `enable-ufw.yml` would otherwise cut them off.
+Installing systemd-timesyncd removes chrony or ntp from a contestant machine.
 
 ## USB storage
 

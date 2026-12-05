@@ -1,0 +1,140 @@
+---
+# Keeps the clocks of the contestant machines in step with the contest time
+# server. chrony on ntp_servers serves time to the network, from its own
+# upstream sources when it reaches any and from its own clock otherwise;
+# the contestant machines follow contest_ntp_server alone with
+# systemd-timesyncd and wait until they have synchronized with it.
+# Contestants need a UDP port 123 entry for contest_ntp_server in
+# ufw_outbound_rules.
+- name: Serve time from the contest time server
+  hosts: ntp_servers
+  gather_facts: false
+  become: true
+  tasks:
+    # Installing chrony removes systemd-timesyncd, which only keeps time.
+    - name: Install chrony
+      ansible.builtin.apt:
+        name: chrony
+        state: present
+
+    # chrony.conf on Ubuntu 20.04 reads no drop-in directory, so the lines go
+    # into the main file. Its upstream sources stay as they are.
+    - name: Serve time to every client, from the server's own clock when no source is reachable
+      ansible.builtin.blockinfile:
+        path: /etc/chrony/chrony.conf
+        marker: "# {mark} contest time server, managed by Ansible (sync-time.yml)"
+        block: |
+          allow all
+          local stratum 10
+      notify: Restart chrony
+
+    - name: Start chrony now and at boot
+      ansible.builtin.systemd_service:
+        name: chrony
+        state: started
+        enabled: true
+
+  handlers:
+    - name: Restart chrony
+      ansible.builtin.systemd_service:
+        name: chrony
+        state: restarted
+
+- name: Follow the contest time server
+  hosts: contestants:judgehosts
+  gather_facts: false
+  become: true
+  vars:
+    # Prints whether the kernel clock counts as synchronized, the address of
+    # the server timesyncd uses and whether that server has answered since
+    # timesyncd started; the kernel flag alone may date from another server.
+    timesync_state_script: |
+      LC_ALL=C timedatectl show -p NTPSynchronized --value
+      LC_ALL=C timedatectl show-timesync -p ServerAddress --value
+      if [ -n "$(LC_ALL=C timedatectl show-timesync -p NTPMessage --value)" ]; then echo answered; else echo waiting; fi
+  tasks:
+    - name: Check the time server settings
+      ansible.builtin.assert:
+        that: contest_ntp_server | default('') is match('^[0-9]+(\\.[0-9]+){3}$')
+        fail_msg: >-
+          Set contest_ntp_server to the IPv4 address of the ntp_servers host; timesyncd reports the
+          server it follows by address.
+        quiet: true
+      run_once: true
+
+    # enable-ufw.yml would otherwise cut the machines off from the server.
+    - name: Refuse a firewall policy that blocks the time server
+      ansible.builtin.assert:
+        that: ufw_outbound_rules | ufw_allows(contest_ntp_server, 123, 'udp')
+        fail_msg: >-
+          Add an entry with ip {{ contest_ntp_server }}, port 123 and proto udp to ufw_outbound_rules.
+        quiet: true
+      when: inventory_hostname in groups['contestants'] | default([])
+
+    - name: Install systemd-timesyncd
+      ansible.builtin.apt:
+        name: systemd-timesyncd
+        state: present
+
+    - name: Create the timesyncd drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/timesyncd.conf.d
+        state: directory
+        mode: "0755"
+
+    # An empty assignment clears the servers set before it, from timesyncd.conf
+    # or the built-in fallback list, so contest_ntp_server is the only one.
+    - name: Follow the contest time server alone
+      ansible.builtin.copy:
+        dest: /etc/systemd/timesyncd.conf.d/contest.conf
+        mode: "0644"
+        content: |
+          # Managed by Ansible (sync-time.yml); local edits are overwritten.
+          [Time]
+          NTP=
+          NTP={{ contest_ntp_server }}
+          FallbackNTP=
+      notify: Restart timesyncd
+
+    - name: Read whether network time synchronization is on
+      ansible.builtin.command: timedatectl show -p NTP --value
+      register: ntp_enabled
+      changed_when: false
+
+    - name: Turn network time synchronization on
+      ansible.builtin.command: timedatectl set-ntp true
+      when: ntp_enabled.stdout != 'yes'
+      changed_when: true
+
+    - name: Start timesyncd now and at boot
+      ansible.builtin.systemd_service:
+        name: systemd-timesyncd
+        state: started
+        enabled: true
+
+    - name: Apply the new server before waiting for it
+      ansible.builtin.meta: flush_handlers
+
+    # timesyncd steps a clock that is far off at the first answer, then
+    # counts as synchronized.
+    - name: Wait until the clock has synchronized with the contest time server
+      ansible.builtin.shell: "{{ timesync_state_script }}"
+      register: timesync_state
+      changed_when: false
+      until: timesync_state.stdout_lines == ['yes', contest_ntp_server, 'answered']
+      retries: 30
+      delay: 2
+
+    - name: Summarize the clocks on all machines
+      ansible.builtin.debug:
+        msg: >-
+          {{ ansible_play_hosts | length }} of {{ ansible_play_hosts_all | length }} machines follow
+          {{ contest_ntp_server }} and are synchronized{% if ansible_play_hosts_all | difference(ansible_play_hosts) %};
+          failed or unreachable: {{ ansible_play_hosts_all | difference(ansible_play_hosts) | join(', ') }}{% endif %}.
+      run_once: true
+
+  handlers:
+    - name: Restart timesyncd
+      ansible.builtin.systemd_service:
+        name: systemd-timesyncd
+        state: restarted

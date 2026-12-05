@@ -18,3 +18,6 @@ ufw_outbound_rules:
   - ip: "{{ contest_dns_server }}"
     port: 53
     proto: udp
+  - ip: "{{ contest_ntp_server }}"
+    port: 123
+    proto: udp
