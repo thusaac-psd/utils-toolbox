@@ -245,3 +245,24 @@ ansible contestants -i inventories/site/hosts.yml -b -a 'update-initramfs -u -k 
 ```
 
 Drives work again as soon as the first command has run.
+
+### Testing the block
+
+`tests/usb-storage-vm.py` boots Ubuntu 20.04 and 24.04 in QEMU with an
+emulated USB keyboard, tablet, stick and UAS disk, and checks the playbook
+against what a contest machine goes through: a mounted stick, drives left
+plugged in, a stick plugged in afterwards, a reboot with sticks plugged in, a
+stale initramfs and the undo commands above. It also shows that a stale
+initramfs really does let a stick through at boot, so that check can fail.
+It needs QEMU, OpenSSH and xorriso (`brew install qemu xorriso`) and downloads
+each cloud image, about 600 MB, once into `tests/.cache`:
+
+```sh
+python3 tests/usb-storage-vm.py --ansible-playbook ~/ansible-2.19/bin/ansible-playbook
+```
+
+On Apple silicon each release takes under two minutes. Emulated devices
+behave better than real ones, so still try the playbook on one real machine
+with a drive plugged in (`--limit seat-01`) and compare
+`ls /sys/bus/usb/drivers/usbhid/` before and after to see that keyboards and
+mice stay bound.

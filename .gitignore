@@ -10,3 +10,4 @@ ansible-key*
 *.csv
 __pycache__/
 /ansible/pki/
+/ansible/tests/.cache/
