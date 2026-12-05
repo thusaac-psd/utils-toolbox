@@ -1,5 +1,6 @@
 ---
 # Replaces all existing UFW rules with the contest policy, one host at a time.
+# Outgoing pings are blocked over IPv6 as well as IPv4.
 - name: Restrict network access on contestant machines
   hosts: contestants
   gather_facts: false
@@ -26,6 +27,15 @@
     - name: Reset UFW
       community.general.ufw:
         state: reset
+
+    # ufw's own IPv6 rules let every machine send pings, though the IPv4 ones
+    # do not, so contestants could still ping each other over IPv6 with
+    # outgoing traffic denied. Pings from outside are still answered.
+    - name: Stop IPv6 pings going out, as IPv4 ones do not
+      ansible.builtin.replace:
+        path: /etc/ufw/before6.rules
+        regexp: '^(-A ufw6-before-output -p icmpv6 --icmpv6-type echo-request -j ACCEPT)$'
+        replace: '# \1  (removed by enable-ufw.yml)'
 
     - name: Allow SSH from the management network
       community.general.ufw:

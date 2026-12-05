@@ -25,7 +25,9 @@ of usb-storage-vm.py, and goes through:
             with a member outside src_path and on two machines
   time      sync-time.yml makes timesyncd follow a fake NTP server in the
             guest
-  firewall  enable-ufw.yml, which hangs without the keepalives in ansible.cfg
+  firewall  enable-ufw.yml, which hangs without the keepalives in ansible.cfg;
+            a contestant can ping QEMU's host over IPv4 and IPv6 before it
+            and over neither after it
   check     -e phase=before passes on firewall, network, time and the rest;
             a contest_start before the boot fails, as does the wrong phase;
             after remove-user.yml, -e phase=after passes; a bad phase is
@@ -287,9 +289,15 @@ def test_release(vm, log, allowed_port, blocked_port):
            "systemd-run --quiet --unit=fake-ntp python3 /usr/local/bin/fake-ntp.py")
     step("time", "sync-time", contains=["1 of 1 machines follow 127.0.0.2"])
 
+    # QEMU answers pings to its host at 10.0.2.2 and fec0::2.
+    pings = "for a in 10.0.2.2 fec0::2; do sudo -u day1 ping -c 1 -W 2 $a >/dev/null 2>&1 && echo $a; done; true"
+    reached = vm.ssh(pings).split()
+    expect(reached == ["10.0.2.2", "fec0::2"], f"firewall: before it, pings reached only {reached}")
     started = time.monotonic()
     step("firewall", "enable-ufw")
     log(f"firewall: enabled in {time.monotonic() - started:.0f} s")
+    reached = vm.ssh(pings).split()
+    expect(not reached, f"firewall: pings still reach {reached}")
 
     before_start = ("-e", "phase=before", *day0, "-e", "skip=usb")
     step("before check", "check", *before_start, "-e", "contest_start='2099-01-01 00:00'",

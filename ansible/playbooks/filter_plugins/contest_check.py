@@ -108,6 +108,8 @@ def _firewall(facts, expect):
                  for proto, port, ip in sorted(expected - found)]
     if not ssh_allowed:
         problems.append(f"no rule allows SSH from {expect['management_network']}")
+    if ufw.get("ipv6_ping_out"):
+        problems.append("IPv6 pings may go out; rerun enable-ufw.yml")
     return problems
 
 

@@ -136,9 +136,13 @@ def ufw_state():
     defaults = re.search(r"^Default: (\S+) \(incoming\), (\S+) \(outgoing\)", status, re.MULTILINE)
     rules = [line.split()[3:10] for line in read_lines("/etc/ufw/user.rules")
              if line.startswith("### tuple ### ")]
+    # ufw's own rules, not user.rules, decide whether pings may go out.
+    ping_rules = (run("ip6tables", "-S", "ufw6-before-output") or "").splitlines()
     return {
         "installed": True,
         "active": re.search(r"^Status: active$", status, re.MULTILINE) is not None,
+        "ipv6_ping_out": any(re.search(r"--icmpv6-type (128|echo-request)\b", line) and "-j ACCEPT" in line
+                             for line in ping_rules),
         "default_incoming": defaults.group(1) if defaults else None,
         "default_outgoing": defaults.group(2) if defaults else None,
         # action, protocol, destination port, destination, source port, source, direction

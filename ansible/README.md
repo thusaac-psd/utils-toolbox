@@ -31,7 +31,7 @@ and web servers that need a certificate in `https_servers`. Use `--limit seat-01
 | `disable-bluetooth.yml` | Stop and mask Bluetooth. |
 | `disable-usb-storage.yml` | Stop USB drives, card readers and external disks from working; keyboards and mice are unaffected. See [USB storage](#usb-storage). |
 | `enable-usb-storage.yml` | Undo `disable-usb-storage.yml`, drives left plugged in included. See [USB storage](#usb-storage). |
-| `enable-ufw.yml` | Replace all UFW rules with the contest policy, one host at a time. |
+| `enable-ufw.yml` | Replace all UFW rules with the contest policy, one host at a time. Pings cannot go out, over IPv4 or IPv6. |
 | `disable-ufw.yml` | Disable UFW. |
 | `check.yml` | Check, without changing anything, that every machine is as the contest needs it at a point of the day. See [Checks](#checks). |
 | `collect-files.yml` | Copy a path from every contestant machine to the controller, one archive per machine. See [Collecting files](#collecting-files). |
@@ -340,7 +340,7 @@ then fails every machine with a problem, so the run exits non-zero.
 | Check | Fails when |
 | --- | --- |
 | `accounts` | An account is not as the table above says, belongs to any group but its own, or has subordinate IDs, or a process still runs under the UID of a removed account. |
-| `firewall` | UFW is inactive, does not deny by default in either direction, lacks a rule from `ufw_outbound_rules` or the SSH rule for `ufw_management_network`, or has any other rule. |
+| `firewall` | UFW is inactive, does not deny by default in either direction, lacks a rule from `ufw_outbound_rules` or the SSH rule for `ufw_management_network`, has any other rule, or lets IPv6 pings out. |
 | `dns` | A name in `contest_dns_records` does not resolve to exactly its addresses. |
 | `network` | A TCP destination in `ufw_outbound_rules` cannot be reached, or a destination in `check_blocked_targets` (default `1.1.1.1:443` and `223.5.5.5:443`) or SSH on the next contestant machine in the inventory can. |
 | `https` | A TLS connection to a `tls_server_names` name fails, e.g. because the contest CA is not trusted. |
