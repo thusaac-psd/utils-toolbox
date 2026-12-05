@@ -4,8 +4,14 @@
   gather_facts: false
   become: true
   tasks:
-    - name: Stop and mask the Bluetooth service
+    # Masking first also covers machines without BlueZ, where stopping a
+    # unit that does not exist fails; a masked unit can still be stopped.
+    - name: Mask the Bluetooth service
+      ansible.builtin.systemd_service:
+        name: bluetooth.service
+        masked: true
+
+    - name: Stop the Bluetooth service
       ansible.builtin.systemd_service:
         name: bluetooth.service
         state: stopped
-        masked: true
