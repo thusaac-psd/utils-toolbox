@@ -27,6 +27,7 @@ contest DNS server in `dns_servers` and web servers that need a certificate in
 | `setup-local-dns.yml` | Serve `contest_dns_records` from dnsmasq on `dns_servers` and resolve them on contestants and judgehosts. See [Contest DNS and HTTPS](#contest-dns-and-https). |
 | `setup-ca.yml` | Create the contest CA, install certificates on `https_servers` and trust the CA on contestants and judgehosts. See [Contest DNS and HTTPS](#contest-dns-and-https). |
 | `disable-bluetooth.yml` | Stop and mask Bluetooth. |
+| `disable-usb-storage.yml` | Stop USB drives, card readers and external disks from working; keyboards and mice are unaffected. See [USB storage](#usb-storage). |
 | `enable-ufw.yml` | Replace all UFW rules with the contest policy, one host at a time. |
 | `disable-ufw.yml` | Disable UFW. |
 | `send-file.yml` | Copy a file. Pass `-e dest_owner=...` or `-e dest_mode=...` when needed. |
@@ -214,3 +215,33 @@ The CA carries a name constraint that limits it to `contest_domain`, so even
 its key cannot vouch for any other site. Keep `pki/` private all the same, and
 back it up: without it, the next certificate needs a new CA on every machine.
 Firefox keeps an installed CA in each profile even after the policy is removed.
+
+## USB storage
+
+`disable-usb-storage.yml` stops the kernel from loading `usb_storage` and
+`uas`, the drivers every USB drive, USB card reader and external disk needs,
+so a drive plugged in never shows up as a disk. Keyboards, mice, headsets and
+printers use other drivers and keep working. The playbook unloads the drivers
+at once, detaching any drive left plugged in, and checks that they refuse to
+load. It also rebuilds the initramfs, which carries both drivers; otherwise a
+drive plugged in while the machine boots would load them before the block
+applies. The rebuild takes a minute or so per machine, so run the playbook
+before the practice day.
+
+It refuses a machine where a USB disk holds a mounted filesystem or swap:
+unmount it first, and never run it on machines that boot from a USB disk.
+
+The block does not cover phones sharing files over MTP, which does not go
+through these drivers, SD card slots built into the machine, which most
+laptops connect over PCI rather than USB, or root, who can load the drivers
+by hand, so contest accounts must not have `sudo`. Collect phones at the
+door.
+
+To allow USB storage again, remove the block and rebuild the initramfs:
+
+```sh
+ansible contestants -i inventories/site/hosts.yml -b -m ansible.builtin.file -a 'path=/etc/modprobe.d/contest-usb-storage.conf state=absent'
+ansible contestants -i inventories/site/hosts.yml -b -a 'update-initramfs -u -k all'
+```
+
+Drives work again as soon as the first command has run.
