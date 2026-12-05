@@ -7,7 +7,8 @@
 #   -e phase=before -e account=day1   before the start, and again after op=logout:
 #                                     day1 locked, the days before it removed
 #   -e phase=during -e account=day1   during the contest: day1 alone unlocked
-#   -e phase=after -e account=day1    after remove-user.yml: day1 removed too
+#   -e phase=after -e account=day1    after remove-user.yml: day1 removed too, and
+#                                     no file left with a removed account's UID
 #   -e skip=time,https                leave checks out, e.g. before their setup has run
 #   -e "contest_start='2026-12-08 08:00'"  also fail machines booted since then
 #
@@ -33,6 +34,7 @@
   become: true
   vars:
     contest_account_names: "{{ contest_accounts | map(attribute='name') | list }}"
+    contest_account_uids: "{{ contest_accounts | items2dict(key_name='name', value_name='uid') }}"
     check_phase: "{{ phase | default('') }}"
     check_skip: "{{ skip | default('') | split(',') | map('trim') | select | list }}"
     check_contestants: "{{ groups['contestants'] }}"
@@ -42,6 +44,7 @@
          if check_contestants | length > 1 else '' }}
     check_expect:
       accounts: "{{ contest_account_names | contest_expected_accounts(check_phase, account | default('')) }}"
+      uids: "{{ contest_account_uids }}"
       management_network: "{{ ufw_management_network }}"
       outbound_rules: "{{ ufw_outbound_rules }}"
       dns_records: "{{ contest_dns_records | default([]) }}"
@@ -71,6 +74,7 @@
     - name: Read the state of the machine
       contest_check_probe:
         accounts: "{{ contest_account_names }}"
+        account_uids: "{{ contest_account_uids }}"
         dns_names: "{{ check_expect.dns_records | map(attribute='name') | unique | list }}"
         tcp_targets: "{{ check_expect | contest_check_targets if 'network' not in check_skip else [] }}"
         tls_names: "{{ check_expect.tls_names if 'https' not in check_skip else [] }}"
@@ -78,9 +82,29 @@
         space_paths: "{{ check_free_space_paths | default(['/home', '/tmp']) }}"
       register: probe
 
+    # The account is gone, yet files with its UID may be left: missed by
+    # remove-user.yml, or put back later, e.g. by hand or from a backup. The
+    # search reads every local filesystem, so it runs only after remove-user.yml.
+    - name: Look for files that the UIDs of removed accounts still own
+      contest_owned_files:
+        uid: "{{ contest_account_uids[item] | int }}"
+        remove: false
+      loop: >-
+        {{ check_expect.accounts | dict2items | selectattr('value', 'equalto', 'absent')
+           | map(attribute='key') | list }}
+      register: removed_files
+      when: check_phase == 'after' and 'accounts' not in check_skip
+
+    - name: Show the files that the UIDs of removed accounts still own
+      ansible.builtin.debug:
+        msg: "UID {{ contest_account_uids[item.item] }} of {{ item.item }} still owns {{ item.remaining_count }} paths: {{ item.remaining | join(', ') }}"
+      loop: "{{ removed_files.results | default([]) | selectattr('remaining_count', 'defined') | selectattr('remaining_count') | list }}"
+      loop_control:
+        label: "{{ item.item }}"
+
     - name: Compare it with what the contest needs
       ansible.builtin.set_fact:
-        check_problems: "{{ probe.facts | contest_check_problems(check_expect) }}"
+        check_problems: "{{ probe.facts | contest_check_problems(check_expect, removed_files.results | default([])) }}"
 
     - name: Summarize the checks on all machines
       ansible.builtin.debug:

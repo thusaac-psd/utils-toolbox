@@ -29,6 +29,9 @@ of usb-storage-vm.py, and goes through:
             a contest_start before the boot fails, as does the wrong phase;
             after remove-user.yml, -e phase=after passes; a bad phase is
             refused
+  leftovers a file and a process under the UID of the removed account fail
+            -e phase=after, the process alone -e phase=before; a rerun of
+            remove-user.yml clears both and -e phase=after passes again
 
 The host listens on two TCP ports that the guest reaches at 10.0.2.2, QEMU's
 address for the host: one is allowed in ufw_outbound_rules, the other is a
@@ -284,6 +287,21 @@ def test_release(vm, log, allowed_port, blocked_port):
          ok=False, contains=["day0 is locked, not unlocked"])
     step("remove", "remove-user", "-e", "user_to_remove=day0")
     step("after check", "check", "-e", "phase=after", *day0, "-e", "skip=usb", contains=["every check passed"])
+
+    vm.ssh("touch /var/tmp/leftover && chown 2000:2000 /var/tmp/leftover\n"
+           "systemd-run --quiet --unit=leftover setpriv --reuid=2000 --regid=2000 --clear-groups sleep 1000")
+    step("leftovers after", "check", "-e", "phase=after", *day0, "-e", "skip=usb", ok=False,
+         contains=["UID 2000 of day0 still owns 1 paths: /var/tmp/leftover",
+                   "UID 2000 of the removed day0 still owns files",
+                   "UID 2000 of the removed day0 still runs processes"])
+    out = step("leftovers before", "check", "-e", "phase=before", "-e", "account=day1", "-e", "skip=usb",
+               ok=False, contains=["UID 2000 of the removed day0 still runs processes"])
+    expect("still owns files" not in out, "leftovers before: phase=before searched the disk")
+    step("remove again", "remove-user", "-e", "user_to_remove=day0")
+    left = vm.ssh("ls /var/tmp/leftover 2>/dev/null; ps -o pid= -u 2000; true").strip()
+    expect(not left, f"remove again: left behind: {left}")
+    step("after check again", "check", "-e", "phase=after", *day0, "-e", "skip=usb",
+         contains=["every check passed"])
     step("bad phase", "check", "-e", "phase=later", ok=False, contains=["-e phase= must be one of"])
 
 

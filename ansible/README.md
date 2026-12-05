@@ -188,8 +188,9 @@ the whole disk twice, which can take a minute on each machine.
 
 A directory the account created stays if it holds files of another user; the
 run fails and names it so that you can look before deleting it by hand.
-Rerunning is safe: once the account is gone, the playbook still clears its
-configured UID, unless another account holds that UID. `create-accounts.yml`
+Rerunning is safe: once the account is gone, the playbook still kills the
+processes of its configured UID and clears its files, unless another account
+holds that UID. `create-accounts.yml`
 would recreate the account empty and locked.
 
 ## Collecting files
@@ -330,11 +331,11 @@ then fails every machine with a problem, so the run exits non-zero.
 | `setup` | All exist, locked, with no processes. |
 | `before -e account=day1` | `day1` and the later days exist, locked, with no processes; the earlier days are removed. Also right after `op=logout`. |
 | `during -e account=day1` | As `before`, but `day1` is unlocked and may have processes. |
-| `after -e account=day1` | `day1` and the earlier days are removed; the later days are locked. |
+| `after -e account=day1` | `day1` and the earlier days are removed; the later days are locked. No file on a local writable filesystem belongs to the UID of a removed account. |
 
 | Check | Fails when |
 | --- | --- |
-| `accounts` | An account is not as the table above says, belongs to any group but its own, or has subordinate IDs. |
+| `accounts` | An account is not as the table above says, belongs to any group but its own, or has subordinate IDs, or a process still runs under the UID of a removed account. |
 | `firewall` | UFW is inactive, does not deny by default in either direction, lacks a rule from `ufw_outbound_rules` or the SSH rule for `ufw_management_network`, or has any other rule. |
 | `dns` | A name in `contest_dns_records` does not resolve to exactly its addresses. |
 | `network` | A TCP destination in `ufw_outbound_rules` cannot be reached, or a destination in `check_blocked_targets` (default `1.1.1.1:443` and `223.5.5.5:443`) or SSH on the next contestant machine in the inventory can. |
@@ -344,6 +345,11 @@ then fails every machine with a problem, so the run exits non-zero.
 | `time` | The clock is not synchronized, follows another server than `contest_ntp_server`, or is more than `check_max_time_offset` seconds (default 1) off. |
 | `disk` | A path in `check_free_space_paths` (default `/home` and `/tmp`) has less than `check_min_free_mb` MiB (default 1024) free. |
 | `reboot` | Only with `-e "contest_start='2026-12-08 08:00'"`: the machine booted after that time, in its own time zone. |
+
+With `phase=after`, the `accounts` check searches the disk for files with the
+UIDs of the removed accounts, as `remove-user.yml` does, and lists any it
+finds per machine; rerunning `remove-user.yml` removes them. That search reads
+the whole disk, so the other phases check only for processes.
 
 `dns`, `https`, `time` and `reboot` are left out when there is nothing to
 check. Leave out others with `-e skip=firewall,time`, e.g. during the setup

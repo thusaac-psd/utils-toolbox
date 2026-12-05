@@ -17,6 +17,12 @@ options:
     type: list
     elements: str
     default: []
+  account_uids:
+    description:
+      - The configured UID of each contest account. For an account that does
+        not exist, the processes its UID still runs are counted.
+    type: dict
+    default: {}
   dns_names:
     description: Names to resolve to IPv4 addresses.
     type: list
@@ -199,6 +205,7 @@ def main():
     module = AnsibleModule(
         argument_spec=dict(
             accounts=dict(type="list", elements="str", default=[]),
+            account_uids=dict(type="dict", default={}),
             dns_names=dict(type="list", elements="str", default=[]),
             tcp_targets=dict(type="list", elements="str", default=[]),
             tls_names=dict(type="list", elements="str", default=[]),
@@ -218,8 +225,13 @@ def main():
         tls = {name: pool.submit(tls_handshake, name, timeout) for name in params["tls_names"]}
 
         subid_lines = read_lines("/etc/subuid") + read_lines("/etc/subgid")
+        accounts = {name: account_state(name, subid_lines) for name in params["accounts"]}
         facts = {
-            "accounts": {name: account_state(name, subid_lines) for name in params["accounts"]},
+            "accounts": accounts,
+            # Processes of a removed account outlive it under its bare UID.
+            "removed_processes": {name: live_processes(int(uid))
+                                  for name, uid in params["account_uids"].items()
+                                  if name in accounts and accounts[name] is None},
             "ufw": ufw_state(),
             "usb": {"blocked": os.path.exists(params["usb_conf"]),
                     "loaded": [name for name in USB_MODULES if os.path.exists("/sys/module/" + name)]},

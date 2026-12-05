@@ -2,7 +2,8 @@
 # Removes a contest account with its home directory, then every other file
 # its UID owns on the local filesystems (/tmp, /var/tmp, /dev/shm,
 # /var/crash, /run/lock, ...), searches again and fails if anything is left.
-# Without the account, a rerun still clears its configured UID.
+# Without the account, a rerun still kills the processes of its configured UID
+# and clears its files.
 - name: Remove a contest account and every file it owns
   hosts: contestants
   gather_facts: false
@@ -76,30 +77,30 @@
       when: account_exists
       any_errors_fatal: true
 
-    - name: Remove the account
+    - name: Remove the account's cron jobs, which keep running while it is locked
+      ansible.builtin.file:
+        path: /var/spool/cron/crontabs/{{ user_to_remove }}
+        state: absent
+
+    # Also without the account: processes left under its bare UID would write
+    # new files after the search below.
+    - name: End the account's sessions and kill its processes
+      ansible.builtin.import_tasks: tasks/end-account-sessions.yml
+      vars:
+        account_name: "{{ user_to_remove }}"
+        account_uid: "{{ wipe_uid }}"
+
+    # userdel refuses while zombies of the account wait to be reaped.
+    - name: Remove the account and its home directory
+      ansible.builtin.user:
+        name: "{{ user_to_remove }}"
+        state: absent
+        remove: true
+      register: account_removal
+      until: account_removal is succeeded
+      retries: 5
+      delay: 2
       when: account_exists
-      block:
-        - name: Remove the account's cron jobs, which keep running while it is locked
-          ansible.builtin.file:
-            path: /var/spool/cron/crontabs/{{ user_to_remove }}
-            state: absent
-
-        - name: End the account's sessions and kill its processes
-          ansible.builtin.import_tasks: tasks/end-account-sessions.yml
-          vars:
-            account_name: "{{ user_to_remove }}"
-            account_uid: "{{ wipe_uid }}"
-
-        # userdel refuses while zombies of the account wait to be reaped.
-        - name: Remove the account and its home directory
-          ansible.builtin.user:
-            name: "{{ user_to_remove }}"
-            state: absent
-            remove: true
-          register: account_removal
-          until: account_removal is succeeded
-          retries: 5
-          delay: 2
 
     - name: Remove every other file the UID owns and search again
       contest_owned_files:

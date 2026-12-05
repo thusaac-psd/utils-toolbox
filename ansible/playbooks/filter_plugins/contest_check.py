@@ -51,6 +51,12 @@ def _accounts(facts, expect):
         if wanted == "absent":
             if state is not None:
                 problems.append(f"{name} still exists")
+                continue
+            uid = expect["uids"].get(name)
+            if facts.get("removed_processes", {}).get(name):
+                problems.append(f"UID {uid} of the removed {name} still runs processes")
+            if facts.get("removed_files", {}).get(name):
+                problems.append(f"UID {uid} of the removed {name} still owns files")
             continue
         if state is None:
             problems.append(f"{name} is missing")
@@ -202,8 +208,16 @@ def _applicable(expect):
     return [check for check in CHECKS if applies.get(check, True) and check not in expect["skip"]]
 
 
-def contest_check_problems(facts, expect):
-    """Map every check that applies to the problems found, [] when none."""
+def contest_check_problems(facts, expect, owned_files=()):
+    """Map every check that applies to the problems found, [] when none.
+
+    owned_files lists the results of contest_owned_files, run without
+    removing for the UID of each removed account, looped over the account
+    names; skipped results are ignored.
+    """
+    facts = dict(facts, removed_files={
+        result["item"]: result["remaining_count"] for result in owned_files
+        if not result.get("skipped") and "remaining_count" in result})
     checks = {"accounts": _accounts, "firewall": _firewall, "dns": _dns, "network": _network,
               "https": _https, "usb": _usb, "bluetooth": _bluetooth, "time": _time, "disk": _disk,
               "reboot": _reboot}
