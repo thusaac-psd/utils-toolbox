@@ -2,7 +2,8 @@
 
 Run the commands from this directory so Ansible loads `ansible.cfg`. The
 playbooks assume Ubuntu contestant machines and judgehosts installed from
-source under `/opt/domjudge`.
+source under `/opt/domjudge`. If any machine runs Ubuntu 20.04, read
+[Controller version](#controller-version) first.
 
 ```sh
 ansible-galaxy collection install -r requirements.yml
@@ -31,6 +32,27 @@ contest DNS server in `dns_servers` and web servers that need a certificate in
 | `send-file.yml` | Copy a file. Pass `-e dest_owner=...` or `-e dest_mode=...` when needed. |
 | `run-command.yml` | Run a shell command as root and show its output. |
 | `configure-judgehost.yml` | Write the API credentials, drop the SUID bit from `runguard` and create the run accounts. |
+
+## Controller version
+
+Ubuntu 20.04 ships Python 3.8, and ansible-core 2.20 and later refuse it with
+`Ansible requires Python 3.9 or newer on the target`. If any managed machine
+runs 20.04, run the playbooks with ansible-core 2.19, the last release that
+supports Python 3.8; it manages newer Ubuntu releases as well. Installing a
+newer Python on the 20.04 machines does not help: the `apt` module falls back
+to the system Python 3.8, the only one python3-apt is built for.
+
+ansible-core 2.19 needs Python 3.11 to 3.13 on the controller, so install it in
+a virtual environment rather than with Homebrew:
+
+```sh
+python3 -m venv ~/ansible-2.19
+~/ansible-2.19/bin/pip install 'ansible-core>=2.19,<2.20' passlib
+~/ansible-2.19/bin/ansible-galaxy collection install -r requirements.yml
+```
+
+Then use `~/ansible-2.19/bin/ansible-playbook`. `passlib` is needed to hash
+passwords with Python 3.13 or on macOS.
 
 ## Running on reachable machines only
 
