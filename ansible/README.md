@@ -337,6 +337,26 @@ before `enable-ufw.yml` has run. The play before it checks that dnsmasq runs
 on `dns_servers` and chrony on `ntp_servers`. Network probes time out after 3
 seconds, so a run takes a few seconds per batch of `-f` machines.
 
+## Testing a contest day
+
+`tests/contest-day-vm.py` boots Ubuntu in QEMU, as `tests/usb-storage-vm.py`
+does, and walks one contest day through the playbooks: it creates the
+accounts, unlocks `day0`, writes a contestant's files with links, a FIFO and
+a mode-000 file among them, collects them with every refusal described above,
+restores them, synchronizes the clock with a fake NTP server in the guest,
+enables the firewall, checks each phase and removes the account. It needs the
+same tools as the USB test, shares its image cache and reaches nothing outside
+the machine:
+
+```sh
+python3 tests/contest-day-vm.py --ansible-playbook ~/ansible-2.19/bin/ansible-playbook
+```
+
+Ubuntu 24.04 takes about a minute and a half on Apple silicon. The test runs
+on a single machine without a DNS or web server, so it leaves out the time
+server's chrony, the `dns`, `https` and `usb` checks and the SSH probe of the
+next contestant machine.
+
 ## USB storage
 
 `disable-usb-storage.yml` stops the kernel from loading `usb_storage` and
