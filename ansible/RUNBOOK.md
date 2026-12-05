@@ -180,8 +180,9 @@ time the certificate is signed by hand with openssl rather than with
 all live in `pki/cms.ac/`, which Git ignores; back it up after the contest.
 
 **If there is no certificate yet**, sign a CA that can only sign for `cms.ac`,
-then use it to sign a certificate for `cms.ac`, valid for 397 days. Both the
-LibreSSL that comes with macOS and OpenSSL 3 work:
+then use it to sign a certificate for `cms.ac`, valid for 397 days. The
+LibreSSL that comes with macOS, OpenSSL 1.1.1 (Ubuntu 20.04) and OpenSSL 3 all
+work:
 
 ```sh
 mkdir -p pki/cms.ac
@@ -189,7 +190,8 @@ mkdir -p pki/cms.ac
   set -e
   cd pki/cms.ac
   umask 077
-  openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -keyout ca.key -out ca.crt -subj '/CN=Contest CA for cms.ac' -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign,cRLSign' -addext 'nameConstraints=critical,permitted;DNS:cms.ac' -addext 'subjectKeyIdentifier=hash'
+  printf '%s\n' '[req]' distinguished_name=dn x509_extensions=ca '[dn]' '[ca]' basicConstraints=critical,CA:TRUE,pathlen:0 keyUsage=critical,keyCertSign,cRLSign 'nameConstraints=critical,permitted;DNS:cms.ac' subjectKeyIdentifier=hash > ca.cnf
+  openssl req -x509 -config ca.cnf -newkey rsa:3072 -nodes -days 3650 -keyout ca.key -out ca.crt -subj '/CN=Contest CA for cms.ac'
   openssl req -new -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj '/CN=cms.ac'
   printf '%s\n' basicConstraints=CA:FALSE extendedKeyUsage=serverAuth subjectAltName=DNS:cms.ac subjectKeyIdentifier=hash authorityKeyIdentifier=keyid > server.ext
   openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 397 -extfile server.ext -out server.crt
@@ -199,6 +201,9 @@ mkdir -p pki/cms.ac
 
 The CA carries a name constraint, so contestant machines that trust it trust
 it for `cms.ac` only, and even a leaked `ca.key` cannot pass for another site.
+`ca.cnf` replaces openssl's own configuration file, whose CA extensions
+OpenSSL 1.1.1 would otherwise add a second time, giving a CA nothing
+accepts.
 
 **If you already have a certificate**, skip the signing: save the certificate
 with `cms.ac` on it, its private key and the certificate of the CA that signed

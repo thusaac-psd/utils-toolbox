@@ -147,7 +147,7 @@ Day 3 的结束流程跑完后，`check.yml -f 50 -e phase=after -e account=day3
 `pki/cms.ac/`，它不进 Git，赛后要备份。
 
 **还没有证书时**，先签一个只能给 `cms.ac` 签名的 CA，再用它签 `cms.ac` 的证书（有效期
-397 天）。macOS 自带的 LibreSSL 和 OpenSSL 3 都可以：
+397 天）。macOS 自带的 LibreSSL、OpenSSL 1.1.1（Ubuntu 20.04）和 OpenSSL 3 都可以：
 
 ```sh
 mkdir -p pki/cms.ac
@@ -155,7 +155,8 @@ mkdir -p pki/cms.ac
   set -e
   cd pki/cms.ac
   umask 077
-  openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -keyout ca.key -out ca.crt -subj '/CN=Contest CA for cms.ac' -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign,cRLSign' -addext 'nameConstraints=critical,permitted;DNS:cms.ac' -addext 'subjectKeyIdentifier=hash'
+  printf '%s\n' '[req]' distinguished_name=dn x509_extensions=ca '[dn]' '[ca]' basicConstraints=critical,CA:TRUE,pathlen:0 keyUsage=critical,keyCertSign,cRLSign 'nameConstraints=critical,permitted;DNS:cms.ac' subjectKeyIdentifier=hash > ca.cnf
+  openssl req -x509 -config ca.cnf -newkey rsa:3072 -nodes -days 3650 -keyout ca.key -out ca.crt -subj '/CN=Contest CA for cms.ac'
   openssl req -new -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj '/CN=cms.ac'
   printf '%s\n' basicConstraints=CA:FALSE extendedKeyUsage=serverAuth subjectAltName=DNS:cms.ac subjectKeyIdentifier=hash authorityKeyIdentifier=keyid > server.ext
   openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 397 -extfile server.ext -out server.crt
@@ -164,6 +165,8 @@ mkdir -p pki/cms.ac
 ```
 
 CA 带名字约束，选手机信任它也只会信任 `cms.ac`，`ca.key` 泄露了也冒充不了别的网站。
+`ca.cnf` 代替 openssl 自己的配置文件；用默认配置时 OpenSSL 1.1.1 会把 CA 扩展再加一遍，
+签出来的 CA 谁都不认。
 
 **已经有证书时**，跳过签发：把带 `cms.ac` 的证书、它的私钥和签发它的 CA 证书分别存成
 `pki/cms.ac/` 下的 `server.crt`、`server.key` 和 `ca.crt`；有中间证书的话接在
