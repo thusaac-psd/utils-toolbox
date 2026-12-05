@@ -1,0 +1,51 @@
+---
+# Writes contest_dns_records into /etc/hosts on contestants and judgehosts,
+# for a contest with too few names to be worth a DNS server, then checks that
+# every name resolves to exactly its records. The records go into a block at
+# the end of /etc/hosts that each run replaces; their names are taken off
+# every other line, so only the block maps them. Use it instead of
+# setup-local-dns.yml, which deletes /etc/hosts lines for contest names.
+- name: Resolve the contest names from /etc/hosts
+  hosts: contestants:judgehosts
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Check the records
+      ansible.builtin.assert:
+        that:
+          - contest_dns_records | default([]) | length > 0
+          - record_problems | length == 0
+        fail_msg: >-
+          {{ record_problems | join('; ') if record_problems else
+             'Set contest_dns_records to the {name, ip} records to write.' }}
+        quiet: true
+      vars:
+        record_problems: "{{ contest_dns_records | default([]) | contest_hosts_problems }}"
+      run_once: true
+
+    - name: Read /etc/hosts
+      ansible.builtin.slurp:
+        src: /etc/hosts
+      register: hosts_file
+
+    - name: Write the contest names into /etc/hosts
+      ansible.builtin.copy:
+        dest: /etc/hosts
+        content: "{{ hosts_file.content | b64decode | contest_hosts_file(contest_dns_records) }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # A name may have several records; it must resolve to exactly those
+    # addresses, which needs "multi on" in /etc/host.conf, the Ubuntu default.
+    - name: Check that every contest name resolves to its records
+      ansible.builtin.command: getent ahostsv4 {{ item.0 }}
+      register: resolved
+      changed_when: false
+      failed_when: >-
+        resolved.rc != 0
+        or resolved.stdout_lines | map('split') | map('first') | unique | sort
+           != item.1 | map(attribute='ip') | map('string') | unique | sort
+      loop: "{{ contest_dns_records | groupby('name') }}"
+      loop_control:
+        label: "{{ item.0 }} -> {{ item.1 | map(attribute='ip') | join(', ') }}"

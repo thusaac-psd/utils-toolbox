@@ -4,7 +4,10 @@
 Each release boots in QEMU from the official cloud image, with the VM class
 of usb-storage-vm.py, and goes through:
 
-  setup     create-accounts.yml, then check.yml -e phase=setup
+  setup     create-accounts.yml; setup-hosts-file.yml takes a contest name
+            off an older /etc/hosts line, keeping the line's other name, and
+            a rerun changes nothing; check.yml -e phase=setup passes, its
+            dns check included
   during    day0 unlocked; a contestant writes files (links to /etc/shadow
             and /etc, a FIFO, a mode-000 file, a name with a space, 3 MB of
             random data) and leaves a process running; check.yml
@@ -149,6 +152,10 @@ def contest_inventory(vm, allowed_port, blocked_port):
         "ufw_outbound_rules": [{"ip": "10.0.2.2", "port": allowed_port},
                                {"ip": "127.0.0.2", "port": 123, "proto": "udp"}],
         "contest_ntp_server": "127.0.0.2",
+        # Two addresses for one name and two names for one address.
+        "contest_dns_records": [{"name": "oj.contest.internal", "ip": "10.0.2.2"},
+                                {"name": "oj.contest.internal", "ip": "10.0.2.3"},
+                                {"name": "files.contest.internal", "ip": "10.0.2.2"}],
         "check_blocked_targets": [{"ip": "10.0.2.2", "port": blocked_port}],
         "check_min_free_mb": 100,
     }
@@ -176,6 +183,7 @@ def test_release(vm, log, allowed_port, blocked_port):
         for text in contains:
             expect(text in result.stdout, f"{label}: the output lacks {text!r}; see {logfile}")
         log(f"{label}: " + " / ".join(summary(result.stdout) or [f"exit {result.returncode}"]))
+        return result.stdout
 
     collected = vm.work / "collected"
     archive = collected / "day0" / f"{host}.tar.gz"
@@ -184,6 +192,12 @@ def test_release(vm, log, allowed_port, blocked_port):
     early = ("-e", "skip=usb,firewall,network,time")
 
     step("setup", "create-accounts", "-e", "initial_password=contest-day-test")
+    vm.ssh("printf '10.9.9.9 OJ.contest.internal keepme\\n' >> /etc/hosts")
+    step("hosts", "setup-hosts-file")
+    older = vm.ssh("grep keepme /etc/hosts").strip()
+    expect(older == "10.9.9.9\tkeepme", f"hosts: the older line reads {older!r}")
+    out = step("hosts again", "setup-hosts-file")
+    expect(re.search(r"changed=0\b", out), "hosts again: a rerun changed /etc/hosts")
     step("setup check", "check", "-e", "phase=setup", *early, contains=["every check passed"])
 
     step("unlock", "account-control", "-e", "op=unlock", *day0)

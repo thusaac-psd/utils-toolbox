@@ -15,6 +15,7 @@ ufw_outbound_rules:
     port: 443
   - ip: 192.0.2.41
     port: 631
+  # Only with setup-local-dns.yml; setup-hosts-file.yml needs no DNS server.
   - ip: "{{ contest_dns_server }}"
     port: 53
     proto: udp

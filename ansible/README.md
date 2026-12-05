@@ -25,6 +25,7 @@ and web servers that need a certificate in `https_servers`. Use `--limit seat-01
 | `install-vscode-extensions.yml` | Install missing extensions for a user. Run before `enable-ufw.yml` blocks the Marketplace. |
 | `setup-netrc.yml` | Write per-host DOMjudge credentials to a user's `~/.netrc`. |
 | `setup-local-dns.yml` | Serve `contest_dns_records` from dnsmasq on `dns_servers` and resolve them on contestants and judgehosts. See [Contest DNS and HTTPS](#contest-dns-and-https). |
+| `setup-hosts-file.yml` | Write `contest_dns_records` into `/etc/hosts` on contestants and judgehosts instead of running a DNS server. See [Contest DNS and HTTPS](#contest-dns-and-https). |
 | `setup-ca.yml` | Create the contest CA, install certificates on `https_servers` and trust the CA on contestants and judgehosts. See [Contest DNS and HTTPS](#contest-dns-and-https). |
 | `sync-time.yml` | Serve time from `ntp_servers` and keep the contestant machines' clocks in step with it. See [Time](#time). |
 | `disable-bluetooth.yml` | Stop and mask Bluetooth. |
@@ -85,9 +86,11 @@ ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/enabl
   for private networks.
 - `contest_dns_server`: the address dnsmasq listens on and clients query. It
   must belong to the `dns_servers` host, and contestants need a UDP port 53
-  entry for it in `ufw_outbound_rules`.
-- `contest_dns_records`: `{name, ip}` records, all under `contest_domain`. A
-  name may appear more than once.
+  entry for it in `ufw_outbound_rules`. Not needed with `setup-hosts-file.yml`.
+- `contest_dns_records`: `{name, ip}` records with IPv4 addresses, for
+  `setup-local-dns.yml` or `setup-hosts-file.yml`. A name may appear more
+  than once. `setup-local-dns.yml` needs every name under `contest_domain`;
+  names on a certificate must be under it either way.
 - `tls_server_names`: names on an `https_servers` host's certificate, all under
   `contest_domain`.
 - `tls_reload_service`: optional service on an `https_servers` host to reload
@@ -258,6 +261,16 @@ Set these up before `enable-ufw.yml` blocks the network:
    every client at once, for example to a standby domserver. Clients must use
    systemd-resolved, the Ubuntu default. The playbook deletes `/etc/hosts` lines
    for names under `contest_domain`, which would otherwise override DNS.
+
+   For a contest with only a name or two, `setup-hosts-file.yml` does without
+   a DNS server: it writes `contest_dns_records` into a block at the end of
+   `/etc/hosts` on contestants and judgehosts, which each run replaces, and
+   checks that every name resolves to exactly its records. It takes the names
+   off every other `/etc/hosts` line, keeping the other names on that line,
+   so only the block maps them. No `dns_servers` host, `contest_dns_server`
+   or UDP port 53 rule is needed then. Use one playbook or the other:
+   `setup-local-dns.yml` deletes the block's lines. Moving a name to another
+   machine means rerunning the playbook on every client.
 2. `setup-ca.yml` creates the contest CA in `pki/` on the controller (ignored
    by Git). It installs a certificate for `tls_server_names` on each
    `https_servers` host as `/etc/ssl/contest/server.crt` and
@@ -353,9 +366,10 @@ python3 tests/contest-day-vm.py --ansible-playbook ~/ansible-2.19/bin/ansible-pl
 ```
 
 Ubuntu 24.04 takes about a minute and a half on Apple silicon. The test runs
-on a single machine without a DNS or web server, so it leaves out the time
-server's chrony, the `dns`, `https` and `usb` checks and the SSH probe of the
-next contestant machine.
+on a single machine and resolves the contest names with
+`setup-hosts-file.yml`, so it leaves out `setup-local-dns.yml`, the time
+server's chrony, the `https` and `usb` checks and the SSH probe of the next
+contestant machine.
 
 ## USB storage
 
