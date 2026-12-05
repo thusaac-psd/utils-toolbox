@@ -35,7 +35,7 @@
 | 2 | `create-accounts.yml` | 一次建好 day0–day3，全部锁定；会提示输入初始密码 |
 | 3 | `install-vscode-extensions.yml -e target_user=day0` | 可选。要跑的话 day0–day3 各跑一次；这是唯一要外网的一步，必须在开防火墙前 |
 | 4 | `setup-hosts-file.yml` | 把 `contest_dns_records` 写进 `/etc/hosts`。和 `setup-local-dns.yml` 二选一 |
-| 5 | `setup-ca.yml` | 只在用仓库自建 CA 签证书时才跑，见[待办](#还没有-playbook-覆盖的) |
+| 5 | `send-file.yml`、`run-command.yml` | 让选手机信任 `cms.ac` 证书的 CA。证书先用 openssl 手动签发，见[`cms.ac` 的证书](#cmsac-的证书) |
 | 6 | `sync-time.yml` | 先把时间服务器的时钟对准再跑 |
 | 7 | `disable-usb-storage.yml`、`disable-bluetooth.yml` | 前者要重建 initramfs，每台约一分钟 |
 | 8 | `enable-ufw.yml` | 最后开。遇到第一台失败就整体停下，所以只对连得上的机器跑（见下） |
@@ -121,25 +121,89 @@ ansible-playbook -i inventories/site/hosts.yml playbooks/check.yml -f 50 -e phas
 ## 三、整体 teardown（Day 3 之后）
 
 Day 3 的结束流程跑完后，`check.yml -f 50 -e phase=after -e account=day3` 应显示四个账号
-全部删除。机器是自己的，防火墙、USB、hosts、CA 都不用还原。备份好 `collected/`；用了
-自建 CA 的话还有 `pki/`。
+全部删除。机器是自己的，防火墙、USB、hosts、CA 都不用还原。备份好 `collected/` 和
+`pki/`，后者里有 `cms.ac` 的 CA 私钥。
 
 ## 这次用不到的
 
 - `setup-netrc.yml`、`configure-judgehost.yml`：DOMjudge 专用。
+- `setup-ca.yml`：`cms.ac` 的证书这次手动签发，见[`cms.ac` 的证书](#cmsac-的证书)。
 - `enable-usb-storage.yml`：撤销 `disable-usb-storage.yml`，只在赛后要恢复 U 盘时才用。
 - `setup-local-dns.yml`：只在改用 DNS 服务器解析时才需要，不要和 `setup-hosts-file.yml`
   同时用。
 
 ## 还没有 playbook 覆盖的
 
-- **CMS 机器的健康检查**：central server、web server 和 judge worker 目前只能靠
-  `discover.yml` 看 SSH 通不通，`check.yml` 不查它们。把它们放进 `judgehosts` 组，
-  `sync-time.yml`、`setup-hosts-file.yml`、`setup-ca.yml` 会顺带覆盖；时间服务器本身不要
-  放进去，否则它的 chrony 会被 systemd-timesyncd 换掉。
-- **`cms.ac` 的证书（待定）**：现有的自签名证书里没有 `cms.ac` 这个名字，选手访问
-  `https://cms.ac` 会报证书无效。要么重签一张带 `cms.ac` 的，要么把 `contest_domain`
-  设成 `cms.ac`、把入口机器放进 `https_servers` 并设 `tls_server_names: [cms.ac]`，用
-  `setup-ca.yml` 签发。
+- **`cms.ac` 的证书（手动签发）**：还没有证书时用 openssl 签发，已有证书时直接用，步骤见
+  [`cms.ac` 的证书](#cmsac-的证书)。之后两种情况一样：让选手机信任 CA 用 `send-file.yml` 和
+  `run-command.yml`；装到 web server 没有 playbook，要手动做。
 - **手机数据线和热点**：`disable-usb-storage.yml` 挡不住 MTP、iPhone 和 USB 网络共享；
   防火墙规则也没有限定网卡，挡不住连手机热点。目前只能靠收手机和监考。
+
+## `cms.ac` 的证书
+
+现有的自签名证书里没有 `cms.ac` 这个名字，选手访问 `https://cms.ac` 会报证书无效，所以这次
+用 openssl 手动签发，不用 `setup-ca.yml`；整体 setup 的第 5 步按这里做。相关文件都放在
+`pki/cms.ac/`，它不进 Git，赛后要备份。
+
+**还没有证书时**，先签一个只能给 `cms.ac` 签名的 CA，再用它签 `cms.ac` 的证书（有效期
+397 天）。macOS 自带的 LibreSSL 和 OpenSSL 3 都可以：
+
+```sh
+mkdir -p pki/cms.ac
+(
+  set -e
+  cd pki/cms.ac
+  umask 077
+  openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -keyout ca.key -out ca.crt -subj '/CN=Contest CA for cms.ac' -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign,cRLSign' -addext 'nameConstraints=critical,permitted;DNS:cms.ac' -addext 'subjectKeyIdentifier=hash'
+  openssl req -new -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj '/CN=cms.ac'
+  printf '%s\n' basicConstraints=CA:FALSE extendedKeyUsage=serverAuth subjectAltName=DNS:cms.ac subjectKeyIdentifier=hash authorityKeyIdentifier=keyid > server.ext
+  openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 397 -extfile server.ext -out server.crt
+  chmod 644 ca.crt server.crt
+)
+```
+
+CA 带名字约束，选手机信任它也只会信任 `cms.ac`，`ca.key` 泄露了也冒充不了别的网站。
+
+**已经有证书时**，跳过签发：把带 `cms.ac` 的证书、它的私钥和签发它的 CA 证书分别存成
+`pki/cms.ac/` 下的 `server.crt`、`server.key` 和 `ca.crt`；有中间证书的话接在
+`server.crt` 后面。手里只有一张自签名证书、本身不是 CA 的话，浏览器不一定认，按“还没有
+证书”重签。
+
+之后两种情况一样：
+
+1. **装到 web server**：没有 playbook 做这一步（`send-file.yml` 只发选手机），要手动做。
+   把 `server.crt` 和 `server.key` 拷到 `cms.ac` 指向的每台 web server，备用的也装上，
+   比如放在 `/etc/ssl/cms.ac/`，私钥权限 600。以 nginx 为例：
+
+   ```nginx
+   ssl_certificate     /etc/ssl/cms.ac/server.crt;
+   ssl_certificate_key /etc/ssl/cms.ac/server.key;
+   ```
+
+   `nginx -t` 通过后 `systemctl reload nginx`。
+2. **让选手机信任 CA**：系统信任库管 curl 和 `check.yml`，Firefox 和 Chrome 不读它，要
+   各装一份。先在控制机上生成两个浏览器的策略文件：
+
+   ```sh
+   printf '{"policies": {"Certificates": {"Install": ["/etc/firefox/policies/cms-ac-ca.crt"]}}}\n' > pki/cms.ac/firefox-policies.json
+   printf '{"CACertificatesWithConstraints": [{"certificate": "%s", "constraints": {"permitted_dns_names": ["cms.ac"]}}]}\n' "$(openssl x509 -in pki/cms.ac/ca.crt -outform DER | base64 | tr -d '\n')" > pki/cms.ac/chrome-policy.json
+   ```
+
+   再分发到选手机，最后更新系统信任库：
+
+   ```sh
+   ansible-playbook -i inventories/site/hosts.yml playbooks/run-command.yml -e "command_to_run='mkdir -p /etc/firefox/policies /etc/opt/chrome/policies/managed'"
+   ansible-playbook -i inventories/site/hosts.yml playbooks/send-file.yml -e "src_file=$PWD/pki/cms.ac/ca.crt" -e dest_file=/usr/local/share/ca-certificates/cms-ac-ca.crt -e dest_mode=0644
+   ansible-playbook -i inventories/site/hosts.yml playbooks/send-file.yml -e "src_file=$PWD/pki/cms.ac/ca.crt" -e dest_file=/etc/firefox/policies/cms-ac-ca.crt -e dest_mode=0644
+   ansible-playbook -i inventories/site/hosts.yml playbooks/send-file.yml -e "src_file=$PWD/pki/cms.ac/firefox-policies.json" -e dest_file=/etc/firefox/policies/policies.json -e dest_mode=0644
+   ansible-playbook -i inventories/site/hosts.yml playbooks/send-file.yml -e "src_file=$PWD/pki/cms.ac/chrome-policy.json" -e dest_file=/etc/opt/chrome/policies/managed/cms-ac-ca.json -e dest_mode=0644
+   ansible-playbook -i inventories/site/hosts.yml playbooks/run-command.yml -e command_to_run=update-ca-certificates
+   ```
+
+   `policies.json` 会被整个覆盖；镜像里已经有 Firefox 策略的话，先把 `Certificates`
+   合并进去再发。已经打开的浏览器要重启才生效。
+3. **验证**：在 inventory 里把这些 web server 放进 `https_servers` 并设
+   `tls_server_names: [cms.ac]`，整体 setup 第 9 步 `check.yml` 的 `https` 检查就会从每台
+   选手机用系统信任库连 `https://cms.ac`；`check.yml` 只读这个变量，不登录 web server。浏览器在 Day 0
+   实际打开确认。

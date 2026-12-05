@@ -45,7 +45,7 @@ Copy `inventories/example` to `inventories/site`, then set up:
 | 2 | `create-accounts.yml` | Creates day0–day3 in one go, all locked; prompts for the initial password |
 | 3 | `install-vscode-extensions.yml -e target_user=day0` | Optional. If you run it, run it once each for day0–day3; it is the only step that needs Internet access, so it must come before the firewall |
 | 4 | `setup-hosts-file.yml` | Writes `contest_dns_records` into `/etc/hosts`. Use either this or `setup-local-dns.yml`, not both |
-| 5 | `setup-ca.yml` | Run only if certificates are signed by the repository's own CA; see [to-do](#not-yet-covered-by-a-playbook) |
+| 5 | `send-file.yml`, `run-command.yml` | Make the contestant machines trust the CA of the `cms.ac` certificate. Sign the certificate by hand with openssl first; see [Certificate for `cms.ac`](#certificate-for-cmsac) |
 | 6 | `sync-time.yml` | Set the time server's clock right before running it |
 | 7 | `disable-usb-storage.yml`, `disable-bluetooth.yml` | The first rebuilds the initramfs, about a minute per machine |
 | 8 | `enable-ufw.yml` | Run it last. It stops everything at the first machine that fails, so run it only on reachable machines (see below) |
@@ -144,12 +144,14 @@ ansible-playbook -i inventories/site/hosts.yml playbooks/check.yml -f 50 -e phas
 Once the end-of-contest steps for day 3 have run,
 `check.yml -f 50 -e phase=after -e account=day3` should show all four accounts
 removed. The machines are our own, so the firewall, USB, hosts file and CA
-changes need no undoing. Back up `collected/`, and `pki/` too if you used the
-self-built CA.
+changes need no undoing. Back up `collected/` and `pki/`, which holds the
+private key of the `cms.ac` CA.
 
 ## Not needed this time
 
 - `setup-netrc.yml`, `configure-judgehost.yml`: DOMjudge only.
+- `setup-ca.yml`: the `cms.ac` certificate is signed by hand this time; see
+  [Certificate for `cms.ac`](#certificate-for-cmsac).
 - `enable-usb-storage.yml`: undoes `disable-usb-storage.yml`; needed only to
   let USB drives work again after the contest.
 - `setup-local-dns.yml`: needed only if you switch to resolving names with a
@@ -157,19 +159,93 @@ self-built CA.
 
 ## Not yet covered by a playbook
 
-- **Health checks for the CMS machines**: for the central server, web servers
-  and judge workers, the only check today is whether `discover.yml` reaches
-  them over SSH; `check.yml` doesn't look at them. Put them in the `judgehosts`
-  group and `sync-time.yml`, `setup-hosts-file.yml` and `setup-ca.yml` cover
-  them too. Keep the time server itself out of that group, or its chrony gets
-  replaced by systemd-timesyncd.
-- **Certificate for `cms.ac` (undecided)**: the current self-signed certificate
-  doesn't include the name `cms.ac`, so contestants opening `https://cms.ac`
-  get an invalid-certificate error. Either re-sign a certificate that includes
-  `cms.ac`, or set `contest_domain` to `cms.ac`, put the entry machine in
-  `https_servers` with `tls_server_names: [cms.ac]`, and issue it with
-  `setup-ca.yml`.
+- **Certificate for `cms.ac` (signed by hand)**: sign it with openssl if there
+  is none yet, or use the one you have; see
+  [Certificate for `cms.ac`](#certificate-for-cmsac). Either way,
+  `send-file.yml` and `run-command.yml` make the contestant machines trust the
+  CA, and installing it on the web servers has no playbook and is done by hand.
 - **Phone cables and hotspots**: `disable-usb-storage.yml` doesn't block MTP,
   iPhones or USB tethering, and the firewall rules aren't tied to a network
   interface, so they don't stop a phone hotspot either. For now the only
   safeguard is collecting phones and proctoring.
+
+## Certificate for `cms.ac`
+
+The current self-signed certificate doesn't include the name `cms.ac`, so
+contestants opening `https://cms.ac` get an invalid-certificate error. This
+time the certificate is signed by hand with openssl rather than with
+`setup-ca.yml`; step 5 of the overall setup follows this section. Its files
+all live in `pki/cms.ac/`, which Git ignores; back it up after the contest.
+
+**If there is no certificate yet**, sign a CA that can only sign for `cms.ac`,
+then use it to sign a certificate for `cms.ac`, valid for 397 days. Both the
+LibreSSL that comes with macOS and OpenSSL 3 work:
+
+```sh
+mkdir -p pki/cms.ac
+(
+  set -e
+  cd pki/cms.ac
+  umask 077
+  openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -keyout ca.key -out ca.crt -subj '/CN=Contest CA for cms.ac' -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' -addext 'keyUsage=critical,keyCertSign,cRLSign' -addext 'nameConstraints=critical,permitted;DNS:cms.ac' -addext 'subjectKeyIdentifier=hash'
+  openssl req -new -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj '/CN=cms.ac'
+  printf '%s\n' basicConstraints=CA:FALSE extendedKeyUsage=serverAuth subjectAltName=DNS:cms.ac subjectKeyIdentifier=hash authorityKeyIdentifier=keyid > server.ext
+  openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 397 -extfile server.ext -out server.crt
+  chmod 644 ca.crt server.crt
+)
+```
+
+The CA carries a name constraint, so contestant machines that trust it trust
+it for `cms.ac` only, and even a leaked `ca.key` cannot pass for another site.
+
+**If you already have a certificate**, skip the signing: save the certificate
+with `cms.ac` on it, its private key and the certificate of the CA that signed
+it as `server.crt`, `server.key` and `ca.crt` in `pki/cms.ac/`, with any
+intermediate certificate appended to `server.crt`. If all you have is a single
+self-signed certificate that is not itself a CA, browsers may not accept it;
+sign a new one as above.
+
+From here on both cases are the same:
+
+1. **Install it on the web servers**: no playbook does this (`send-file.yml`
+   only sends to contestant machines), so do it by hand. Copy `server.crt` and
+   `server.key` to every web server `cms.ac` points to, spares included, for
+   example into `/etc/ssl/cms.ac/`, with the key at mode 600. With nginx:
+
+   ```nginx
+   ssl_certificate     /etc/ssl/cms.ac/server.crt;
+   ssl_certificate_key /etc/ssl/cms.ac/server.key;
+   ```
+
+   Reload with `systemctl reload nginx` once `nginx -t` passes.
+2. **Make the contestant machines trust the CA**: the system trust store
+   covers curl and `check.yml`, but Firefox and Chrome don't read it, so each
+   needs its own copy. First write the two browser policy files on the
+   controller:
+
+   ```sh
+   printf '{"policies": {"Certificates": {"Install": ["/etc/firefox/policies/cms-ac-ca.crt"]}}}\n' > pki/cms.ac/firefox-policies.json
+   printf '{"CACertificatesWithConstraints": [{"certificate": "%s", "constraints": {"permitted_dns_names": ["cms.ac"]}}]}\n' "$(openssl x509 -in pki/cms.ac/ca.crt -outform DER | base64 | tr -d '\n')" > pki/cms.ac/chrome-policy.json
+   ```
+
+   Then send everything to the contestant machines and update the system
+   trust store last:
+
+   ```sh
+   ansible-playbook -i inventories/site/hosts.yml playbooks/run-command.yml -e "command_to_run='mkdir -p /etc/firefox/policies /etc/opt/chrome/policies/managed'"
+   ansible-playbook -i inventories/site/hosts.yml playbooks/send-file.yml -e "src_file=$PWD/pki/cms.ac/ca.crt" -e dest_file=/usr/local/share/ca-certificates/cms-ac-ca.crt -e dest_mode=0644
+   ansible-playbook -i inventories/site/hosts.yml playbooks/send-file.yml -e "src_file=$PWD/pki/cms.ac/ca.crt" -e dest_file=/etc/firefox/policies/cms-ac-ca.crt -e dest_mode=0644
+   ansible-playbook -i inventories/site/hosts.yml playbooks/send-file.yml -e "src_file=$PWD/pki/cms.ac/firefox-policies.json" -e dest_file=/etc/firefox/policies/policies.json -e dest_mode=0644
+   ansible-playbook -i inventories/site/hosts.yml playbooks/send-file.yml -e "src_file=$PWD/pki/cms.ac/chrome-policy.json" -e dest_file=/etc/opt/chrome/policies/managed/cms-ac-ca.json -e dest_mode=0644
+   ansible-playbook -i inventories/site/hosts.yml playbooks/run-command.yml -e command_to_run=update-ca-certificates
+   ```
+
+   This replaces `policies.json` whole; if the image already has Firefox
+   policies, merge `Certificates` into them before sending. Browsers that are
+   already open must be restarted to pick the CA up.
+3. **Check**: put these web servers in `https_servers` in the inventory with
+   `tls_server_names: [cms.ac]`, and the `https` check of `check.yml` in step 9
+   of the overall setup connects to `https://cms.ac` from every contestant
+   machine through the system trust store. `check.yml` only reads that
+   variable and never logs in to the web servers. Open the site in a real
+   browser on day 0 as well.
