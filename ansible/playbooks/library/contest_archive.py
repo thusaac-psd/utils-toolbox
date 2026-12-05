@@ -12,6 +12,9 @@ description:
     with its type, size, modification time and the SHA-256 of each file,
     then renames I(archive) to I(finalize_as). An interrupted fetch thus
     never leaves an archive under its final name.
+  - With I(compare_with), checks instead that the archive is the one a
+    manifest written by an earlier run describes, and returns I(matches)
+    rather than failing when it cannot be read or does not match.
   - Run it on the controller, with delegate_to localhost.
 options:
   archive:
@@ -23,6 +26,9 @@ options:
     type: path
   manifest:
     description: Path of the manifest to write. Required with I(finalize_as).
+    type: path
+  compare_with:
+    description: Path of the manifest an earlier run wrote for I(archive).
     type: path
 """
 
@@ -42,6 +48,12 @@ top_names:
 unsafe_names:
   description: Up to 20 members whose name is absolute or has a .. component, or whose hard link target does.
   type: list
+matches:
+  description: With I(compare_with), whether the archive reads to the end and has the SHA-256 the manifest gives.
+  type: bool
+mismatch:
+  description: With I(compare_with), why the archive does not match, or an empty string.
+  type: str
 """
 
 import hashlib
@@ -111,17 +123,43 @@ def write_atomically(path, text):
         raise
 
 
+def compare(path, manifest_path):
+    """Say why the archive at path is not the one the manifest describes, or ''."""
+    try:
+        with open(manifest_path) as stream:
+            manifest = json.load(stream)
+        expected = manifest["archive_sha256"]
+    except FileNotFoundError:
+        return "its manifest %s is missing" % manifest_path
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return "its manifest %s cannot be read: %s" % (manifest_path, error)
+    try:
+        read_archive(path)
+        with open(path, "rb") as stream:
+            actual = sha256_of(stream)
+    except (OSError, tarfile.TarError, EOFError) as error:
+        return "it cannot be read: %s" % error
+    if actual != expected:
+        return "its SHA-256 is %s, not %s as its manifest says" % (actual, expected)
+    return ""
+
+
 def main():
     module = AnsibleModule(
         argument_spec=dict(
             archive=dict(type="path", required=True),
             finalize_as=dict(type="path"),
             manifest=dict(type="path"),
+            compare_with=dict(type="path"),
         ),
         required_together=[("finalize_as", "manifest")],
+        mutually_exclusive=[("compare_with", "finalize_as")],
         supports_check_mode=True,
     )
     path = module.params["archive"]
+    if module.params["compare_with"]:
+        mismatch = compare(path, module.params["compare_with"])
+        module.exit_json(changed=False, matches=not mismatch, mismatch=mismatch)
     try:
         entries, top_names, unsafe = read_archive(path)
         with open(path, "rb") as stream:

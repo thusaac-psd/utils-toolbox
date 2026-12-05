@@ -15,8 +15,9 @@ of usb-storage-vm.py, and goes through:
   collect   refused while day0 is unlocked; -e live=true collects anyway;
             after op=logout the archive holds the links as links, the FIFO
             and the mode-000 file, the manifest's SHA-256 matches and
-            nothing is left on the machine; a rerun keeps the archive and
-            -e overwrite=true replaces it; a relative dest_dir lands under
+            nothing is left on the machine; a rerun keeps the archive,
+            collects a truncated one again and one without its manifest too,
+            and -e overwrite=true replaces it; a relative dest_dir lands under
             the directory ansible-playbook runs in; a src_path that is, or
             sits under, a link is refused; a missing path is reported
   restore   the archive comes back with the same names, types, sizes, modes,
@@ -234,6 +235,18 @@ def test_release(vm, log, allowed_port, blocked_port):
 
     step("collect again", "collect-files", *day0, *contest, "-e", f"dest_dir={collected}/day0",
          contains=["already collected, archive kept on 1"])
+    good = archive.read_bytes()
+    manifest_path = collected / "day0" / f"{host}.manifest.json"
+    for damage in ("truncated", "no manifest"):
+        if damage == "truncated":
+            archive.write_bytes(good[:len(good) // 2])
+        else:
+            manifest_path.unlink()
+        step(f"collect {damage}", "collect-files", *day0, *contest, "-e", f"dest_dir={collected}/day0",
+             contains=["collected 1 of 1", "not matching its manifest, collected again, on 1"])
+        with tarfile.open(archive) as tar:
+            expect({member.name for member in tar} == CONTEST_MEMBERS, f"collect {damage}: wrong members")
+        expect(manifest_path.exists(), f"collect {damage}: no manifest")
     step("collect overwrite", "collect-files", *day0, *contest, "-e", f"dest_dir={collected}/day0",
          "-e", "overwrite=true", contains=["collected 1 of 1"])
     relative = os.path.relpath(collected / "relative", ANSIBLE_DIR)

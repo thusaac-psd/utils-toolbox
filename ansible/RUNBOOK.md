@@ -118,7 +118,8 @@ ansible-playbook -i inventories/site/hosts.yml playbooks/restore-files.yml --lim
 1. Lock the account, log it out and kill its processes.
 2. Collect the files. Set `src_path` to the directory you actually collect.
    Check the summary for machines that failed or where the path was missing; a
-   rerun only fills the gaps.
+   rerun only fills the gaps, and collects again any earlier archive that is
+   damaged or no longer matches its manifest.
 3. Back up `collected/day1` somewhere other than the control machine.
 4. Remove the account and every file it owns, then check. Step 4 can also wait
    until before the next day's contest.

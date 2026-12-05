@@ -100,7 +100,7 @@ ansible-playbook -i inventories/site/hosts.yml playbooks/restore-files.yml --lim
 ### 结束
 
 1. 锁定账号、踢下线、杀进程。
-2. 收卷。`src_path` 按实际的收卷目录填。看汇总里失败和路径缺失的机器；重跑只补缺的。
+2. 收卷。`src_path` 按实际的收卷目录填。看汇总里失败和路径缺失的机器；重跑只补缺的，已有的卷包损坏或与清单对不上时会重新收。
 3. 把 `collected/day1` 备份到控制机以外的地方。
 4. 删除账号和它名下的所有文件，再确认。第 4 步也可以留到第二天赛前做。
 

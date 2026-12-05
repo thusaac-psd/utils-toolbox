@@ -217,7 +217,11 @@ missing or empty, where tar warned, where an archive was kept from an earlier
 run and the machines that failed. An archive from an earlier run is kept, so a
 rerun only fills the gaps; pass `-e overwrite=true` to replace it. An archive
 gets its name only once the controller has read it to the end, so an
-interrupted copy never passes for a complete one.
+interrupted copy never passes for a complete one. A rerun reads every earlier
+archive to the end again and keeps it only if its SHA-256 matches its
+manifest; one that is damaged or has no manifest is collected again, which
+the summary reports, and stays as it is if that fails. Rerun before
+`remove-user.yml`, which leaves nothing to collect again.
 
 The collection runs as root, so it never follows a contestant's symbolic
 links: it refuses a machine where `src_path`, or a directory above it, is a

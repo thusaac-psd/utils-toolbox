@@ -9,7 +9,8 @@
 #   -e live=true       collect while the account is still in use, e.g. to move
 #                      a contestant to another machine
 #   -e overwrite=true  replace archives from an earlier run, which are kept
-#                      otherwise, so that a rerun only fills the gaps
+#                      otherwise, so that a rerun only fills the gaps; one
+#                      that does not match its manifest is replaced anyway
 #
 # A relative dest_dir is taken from the directory ansible-playbook runs in.
 - name: Collect files from the contestant machines
@@ -24,6 +25,9 @@
     collect_dir: "{{ dest_dir | default('') | expanduser }}"
     collect_dest: "{{ collect_dir | realpath }}"
     collect_archive: "{{ collect_dest }}/{{ inventory_hostname }}.tar.gz"
+    collect_manifest: "{{ collect_dest }}/{{ inventory_hostname }}.manifest.json"
+    # Only an archive that still matches its manifest counts as collected.
+    collect_keep: "{{ not collect_overwrite and earlier_archive.matches | default(false) }}"
   tasks:
     - name: Check the arguments
       ansible.builtin.assert:
@@ -56,13 +60,29 @@
       become: false
       register: archive_before
 
+    # A file under the final name may still be cut short or damaged, e.g.
+    # copied back by hand, or lack its manifest.
+    - name: Read the archive from the earlier run and compare it with its manifest
+      contest_archive:
+        archive: "{{ collect_archive }}"
+        compare_with: "{{ collect_manifest }}"
+      delegate_to: localhost
+      become: false
+      register: earlier_archive
+      when: archive_before.stat.exists and not collect_overwrite
+
+    - name: Say why the archive from the earlier run is collected again
+      ansible.builtin.debug:
+        msg: "{{ collect_archive }} is collected again: {{ earlier_archive.mismatch }}"
+      when: not (earlier_archive.matches | default(true))
+
     - name: Keep the archive from the earlier run
       ansible.builtin.set_fact:
         collect_result: {state: kept}
-      when: archive_before.stat.exists and not collect_overwrite
+      when: collect_keep
 
     - name: Collect the files
-      when: not (archive_before.stat.exists and not collect_overwrite)
+      when: not collect_keep
       block:
         - name: Read whether the account is locked and how many processes it has
           ansible.builtin.shell: |
@@ -113,7 +133,7 @@
               contest_archive:
                 archive: "{{ collect_archive }}.part"
                 finalize_as: "{{ collect_archive }}"
-                manifest: "{{ collect_dest }}/{{ inventory_hostname }}.manifest.json"
+                manifest: "{{ collect_manifest }}"
               delegate_to: localhost
               become: false
               register: listed
@@ -131,9 +151,10 @@
         - name: Note the result
           ansible.builtin.set_fact:
             collect_result: >-
-              {{ {'state': 'missing'} if packed.state == 'missing' else
-                 {'state': 'collected', 'files': listed.files, 'bytes': listed.bytes,
-                  'warnings': packed.warnings_from_tar | length > 0} }}
+              {{ ({'state': 'missing'} if packed.state == 'missing' else
+                  {'state': 'collected', 'files': listed.files, 'bytes': listed.bytes,
+                   'warnings': packed.warnings_from_tar | length > 0})
+                 | combine({'mismatched': not (earlier_archive.matches | default(true))}) }}
 
     - name: Summarize the collection on all machines
       ansible.builtin.debug:
