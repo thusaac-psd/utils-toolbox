@@ -82,7 +82,8 @@ ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/enabl
 - `contest_dns_server`: the address dnsmasq listens on and clients query. It
   must belong to the `dns_servers` host, and contestants need a UDP port 53
   entry for it in `ufw_outbound_rules`.
-- `contest_dns_records`: `{name, ip}` records, all under `contest_domain`.
+- `contest_dns_records`: `{name, ip}` records, all under `contest_domain`. A
+  name may appear more than once.
 - `tls_server_names`: names on an `https_servers` host's certificate, all under
   `contest_domain`.
 - `tls_reload_service`: optional service on an `https_servers` host to reload
@@ -180,9 +181,12 @@ Set these up before `enable-ufw.yml` blocks the network:
 
 1. `setup-local-dns.yml` runs dnsmasq on `dns_servers` with
    `contest_dns_records`, then makes contestants and judgehosts send lookups
-   under `contest_domain` to it and checks that every record resolves. Other
-   lookups keep using the network's DNS servers. dnsmasq answers nothing outside
-   `contest_domain`, so contestants cannot tunnel traffic through it. Records
+   under `contest_domain` to it and checks that every name resolves to exactly
+   its records. Other lookups still resolve through the network's DNS servers;
+   systemd-resolved sends them to the contest DNS server as well, and dnsmasq
+   refuses everything outside `contest_domain`, so contestants cannot tunnel
+   traffic through it. A name may have several records, for example to spread
+   contestants over web servers; clients get all of them. Records
    have a TTL of 0: change a record and rerun with `--limit dns_servers` to move
    every client at once, for example to a standby domserver. Clients must use
    systemd-resolved, the Ubuntu default. The playbook deletes `/etc/hosts` lines

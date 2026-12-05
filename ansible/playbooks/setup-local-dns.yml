@@ -84,14 +84,19 @@
     - name: Apply the resolver change before checking it
       ansible.builtin.meta: flush_handlers
 
-    - name: Check that every contest name resolves to its record
-      ansible.builtin.command: getent ahostsv4 {{ item.name }}
+    # A name may have several records, e.g. to spread contestants over web
+    # servers; it must resolve to exactly those addresses.
+    - name: Check that every contest name resolves to its records
+      ansible.builtin.command: getent ahostsv4 {{ item.0 }}
       register: resolved
       changed_when: false
-      failed_when: resolved.rc != 0 or resolved.stdout.split()[0] != item.ip
-      loop: "{{ contest_dns_records }}"
+      failed_when: >-
+        resolved.rc != 0
+        or resolved.stdout_lines | map('split') | map('first') | unique | sort
+           != item.1 | map(attribute='ip') | unique | sort
+      loop: "{{ contest_dns_records | groupby('name') }}"
       loop_control:
-        label: "{{ item.name }} -> {{ item.ip }}"
+        label: "{{ item.0 }} -> {{ item.1 | map(attribute='ip') | join(', ') }}"
 
   handlers:
     - name: Restart systemd-resolved
