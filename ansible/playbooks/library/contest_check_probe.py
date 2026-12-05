@@ -42,6 +42,12 @@ options:
     description: Read the state of systemd-timesyncd.
     type: bool
     default: false
+  ntp_server:
+    description:
+      - With I(time), the IPv4 address of the contest time server, which is
+        asked for the time once to measure the clock's offset from it.
+    type: str
+    default: ""
   space_paths:
     description: Paths whose filesystems' free space to read.
     type: list
@@ -63,6 +69,7 @@ import pwd
 import re
 import socket
 import ssl
+import struct
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -70,8 +77,7 @@ from concurrent.futures import ThreadPoolExecutor
 from ansible.module_utils.basic import AnsibleModule
 
 USB_MODULES = ("usb_storage", "uas")
-TIMESPAN_UNITS = {"us": 1e-6, "µs": 1e-6, "μs": 1e-6, "ms": 1e-3, "s": 1.0,
-                  "min": 60.0, "h": 3600.0, "d": 86400.0}
+NTP_EPOCH = 2208988800  # Seconds from 1900, where NTP time starts, to 1970.
 
 
 def run(*command, any_status=False):
@@ -176,25 +182,53 @@ def tls_handshake(name, timeout):
         return str(error) or type(error).__name__
 
 
-def parse_timespan(text):
-    """Turn systemd's '-1.234ms' or '+1min 2.5s' into seconds."""
-    text = text.strip()
-    if text.lstrip("+-") == "0":
-        return 0.0
-    sign = -1.0 if text.startswith("-") else 1.0
-    parts = re.findall(r"([0-9]+(?:\.[0-9]+)?)\s*([a-zµμ]+)", text.lstrip("+-"))
-    if not parts or any(unit not in TIMESPAN_UNITS for _, unit in parts):
-        return None
-    return sign * sum(float(number) * TIMESPAN_UNITS[unit] for number, unit in parts)
+def ntp_stamp(seconds):
+    return struct.pack("!II", int(seconds) + NTP_EPOCH, int(seconds % 1 * 2 ** 32))
 
 
-def time_state():
-    status = run("timedatectl", "timesync-status") or ""
-    offset = re.search(r"^\s*Offset:\s*(.+)$", status, re.MULTILINE)
+def ntp_seconds(stamp):
+    whole, fraction = struct.unpack("!II", stamp)
+    return whole - NTP_EPOCH + fraction / 2 ** 32
+
+
+def ask_ntp(server, timeout):
+    """Ask server for the time once, as an NTP client.
+
+    Returns (offset, None), with the seconds this clock is ahead of the
+    server's, or (None, why there is no usable answer). timesyncd's own state
+    cannot tell: the kernel counts the clock as synchronized for hours after
+    the last answer, and timesyncd keeps that answer's offset.
+    """
+    sent = time.time()
+    transmit = ntp_stamp(sent)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            # Leap indicator 0, version 4, mode 3 (client).
+            sock.sendto(b"\x23" + bytes(39) + transmit, (server, 123))
+            while True:
+                answer, peer = sock.recvfrom(512)
+                if peer[0] == server and len(answer) >= 48 and answer[24:32] == transmit:
+                    break
+            received = time.time()
+    except OSError as error:
+        return None, str(error) or type(error).__name__
+    leap, mode, stratum = answer[0] >> 6, answer[0] & 7, answer[1]
+    if mode != 4:
+        return None, "answered in NTP mode %d, not as a server" % mode
+    if leap == 3 or not 0 < stratum < 16:
+        return None, "answered but is not synchronized itself (stratum %d)" % stratum
+    server_received, server_sent = ntp_seconds(answer[32:40]), ntp_seconds(answer[40:48])
+    return ((sent - server_received) + (received - server_sent)) / 2, None
+
+
+def time_state(ntp_server, timeout):
+    offset, error = ask_ntp(ntp_server, timeout) if ntp_server else (None, "no server given")
     return {
         "synchronized": run("timedatectl", "show", "-p", "NTPSynchronized", "--value") == "yes",
         "server": run("timedatectl", "show-timesync", "-p", "ServerAddress", "--value") or None,
-        "offset": parse_timespan(offset.group(1)) if offset else None,
+        "offset": offset,
+        "answer_error": error,
     }
 
 
@@ -214,6 +248,7 @@ def main():
             tcp_targets=dict(type="list", elements="str", default=[]),
             tls_names=dict(type="list", elements="str", default=[]),
             time=dict(type="bool", default=False),
+            ntp_server=dict(type="str", default=""),
             space_paths=dict(type="list", elements="str", default=[]),
             usb_conf=dict(type="str", default="/etc/modprobe.d/contest-usb-storage.conf"),
             timeout=dict(type="float", default=3),
@@ -224,6 +259,7 @@ def main():
     timeout = params["timeout"]
 
     with ThreadPoolExecutor(max_workers=16) as pool:
+        clock = pool.submit(time_state, params["ntp_server"], timeout) if params["time"] else None
         dns = {name: pool.submit(resolve, name) for name in params["dns_names"]}
         tcp = {target: pool.submit(connect, target, timeout) for target in params["tcp_targets"]}
         tls = {name: pool.submit(tls_handshake, name, timeout) for name in params["tls_names"]}
@@ -241,7 +277,7 @@ def main():
                     "loaded": [name for name in USB_MODULES if os.path.exists("/sys/module/" + name)]},
             # is-enabled exits non-zero for masked units too, and prints nothing for missing ones.
             "bluetooth": run("systemctl", "is-enabled", "bluetooth.service", any_status=True) or "not-found",
-            "time": time_state() if params["time"] else None,
+            "time": None,
             "free_bytes": {},
             "boot_time": boot_time(),
         }
@@ -255,6 +291,7 @@ def main():
         facts["dns"] = {name: future.result() for name, future in dns.items()}
         facts["tcp"] = {target: future.result() for target, future in tcp.items()}
         facts["tls"] = {name: future.result() for name, future in tls.items()}
+        facts["time"] = clock.result() if clock else None
 
     module.exit_json(changed=False, facts=facts)
 

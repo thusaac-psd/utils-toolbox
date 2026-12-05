@@ -115,8 +115,8 @@ ansible-playbook -i inventories/site/hosts.yml playbooks/check.yml -f 50 -e phas
 
 - 记下解锁、收卷、删号跑完全部机器各要多久，解锁太慢就调高 `-f`。
 - 实际演练一次换座。
-- 确认两件测试里没覆盖的事：时间服务器上的 chrony 在正常提供时间；真实浏览器打开比赛
-  网站不报证书警告。
+- 确认一件测试里没覆盖的事：真实浏览器打开比赛网站不报证书警告。时间服务器上的 chrony
+  是否在正常提供时间，由 `check.yml` 的 `time` 检查从每台机器直接询问来确认。
 
 ## 三、整体 teardown（Day 3 之后）
 

@@ -79,6 +79,7 @@
         tcp_targets: "{{ check_expect | contest_check_targets if 'network' not in check_skip else [] }}"
         tls_names: "{{ check_expect.tls_names if 'https' not in check_skip else [] }}"
         time: "{{ check_expect.ntp_server | length > 0 and 'time' not in check_skip }}"
+        ntp_server: "{{ check_expect.ntp_server }}"
         space_paths: "{{ check_free_space_paths | default(['/home', '/tmp']) }}"
       register: probe
 

@@ -346,7 +346,7 @@ then fails every machine with a problem, so the run exits non-zero.
 | `https` | A TLS connection to a `tls_server_names` name fails, e.g. because the contest CA is not trusted. |
 | `usb` | The block of `disable-usb-storage.yml` is missing, or `usb_storage` or `uas` is loaded. |
 | `bluetooth` | `bluetooth.service` exists and is not masked. |
-| `time` | The clock is not synchronized, follows another server than `contest_ntp_server`, or is more than `check_max_time_offset` seconds (default 1) off. |
+| `time` | The clock is not synchronized or follows another server than `contest_ntp_server`; or `contest_ntp_server`, asked for the time from the machine, does not answer within 3 seconds, answers that it is not synchronized itself, or gives a time more than `check_max_time_offset` seconds (default 1) away from the clock. The kernel goes on counting a clock as synchronized for hours after the last answer, so only the direct question shows a time server that has stopped answering. |
 | `disk` | A path in `check_free_space_paths` (default `/home` and `/tmp`) has less than `check_min_free_mb` MiB (default 1024) free. |
 | `reboot` | Only with `-e "contest_start='2026-12-08 08:00'"`: the machine booted after that time, in its own time zone. |
 

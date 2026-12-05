@@ -168,9 +168,9 @@ def _time(facts, expect):
     if clock["server"] != server:
         problems.append(f"follows {clock['server'] or 'no server'}, not {server}")
     if clock["offset"] is None:
-        problems.append("timesyncd reports no offset")
+        problems.append(f"no time from {server}: {clock['answer_error']}")
     elif abs(clock["offset"]) > float(expect["max_offset"]):
-        problems.append(f"the clock is {clock['offset']:+.3f} s off")
+        problems.append(f"the clock is {clock['offset']:+.3f} s off {server}")
     return problems
 
 

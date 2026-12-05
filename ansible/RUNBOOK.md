@@ -136,9 +136,10 @@ ansible-playbook -i inventories/site/hosts.yml playbooks/check.yml -f 50 -e phas
 - Note how long unlocking, collecting and removing accounts take across all
   machines; if unlocking is too slow, raise `-f`.
 - Do one real seat move.
-- Confirm two things the tests don't cover: chrony on the time server is
-  actually serving time, and a real browser opens the contest site without a
-  certificate warning.
+- Confirm one thing the tests don't cover: a real browser opens the contest
+  site without a certificate warning. Whether chrony on the time server
+  actually serves time, the `time` check of `check.yml` confirms by asking it
+  from every machine.
 
 ## 3. Overall teardown (after day 3)
 

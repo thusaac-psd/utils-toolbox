@@ -24,7 +24,8 @@ of usb-storage-vm.py, and goes through:
             owner and links; refused onto a non-empty path, at another path,
             with a member outside src_path and on two machines
   time      sync-time.yml makes timesyncd follow a fake NTP server in the
-            guest
+            guest; check.yml -e phase=before fails while that server is
+            stopped
   firewall  enable-ufw.yml, which hangs without the keepalives in ansible.cfg;
             a contestant can ping QEMU's host over IPv4 and IPv6 before it
             and over neither after it
@@ -304,6 +305,10 @@ def test_release(vm, log, allowed_port, blocked_port):
          contains=["every check passed"])
     step("reboot check", "check", *before_start, "-e", "contest_start='2020-01-01 00:00'",
          ok=False, contains=["booted at"])
+    vm.ssh("systemctl stop fake-ntp")
+    step("time server down", "check", *before_start, ok=False,
+         contains=["no time from 127.0.0.2: timed out"])
+    vm.ssh("systemd-run --quiet --unit=fake-ntp python3 /usr/local/bin/fake-ntp.py")
     step("wrong phase", "check", "-e", "phase=during", *day0, "-e", "skip=usb",
          ok=False, contains=["day0 is locked, not unlocked"])
     step("remove", "remove-user", "-e", "user_to_remove=day0")
