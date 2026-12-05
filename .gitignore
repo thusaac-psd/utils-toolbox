@@ -11,3 +11,4 @@ ansible-key*
 __pycache__/
 /ansible/pki/
 /ansible/tests/.cache/
+/ansible/collected/

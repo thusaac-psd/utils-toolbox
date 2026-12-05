@@ -31,6 +31,8 @@ and web servers that need a certificate in `https_servers`. Use `--limit seat-01
 | `disable-usb-storage.yml` | Stop USB drives, card readers and external disks from working; keyboards and mice are unaffected. See [USB storage](#usb-storage). |
 | `enable-ufw.yml` | Replace all UFW rules with the contest policy, one host at a time. |
 | `disable-ufw.yml` | Disable UFW. |
+| `collect-files.yml` | Copy a path from every contestant machine to the controller, one archive per machine. See [Collecting files](#collecting-files). |
+| `restore-files.yml` | Unpack one machine's archive on another, for a contestant who moves. See [Moving a contestant](#moving-a-contestant). |
 | `send-file.yml` | Copy a file. Pass `-e dest_owner=...` or `-e dest_mode=...` when needed. |
 | `run-command.yml` | Run a shell command as root and show its output. |
 | `configure-judgehost.yml` | Write the API credentials, drop the SUID bit from `runguard` and create the run accounts. |
@@ -142,6 +144,7 @@ ansible-playbook -i inventories/site/hosts.yml playbooks/discover.yml
 ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/account-control.yml --limit 'contestants:&reachable' -f 100 -e op=unlock -e account=day1
 # When the contest ends:
 ansible-playbook -i inventories/site/hosts.yml playbooks/account-control.yml -e op=logout -e account=day1
+ansible-playbook -i inventories/site/hosts.yml playbooks/collect-files.yml -f 50 -e account=day1 -e src_path=/home/day1/contest -e dest_dir=collected/day1
 # Afterwards, before the next day:
 ansible-playbook -i inventories/site/hosts.yml playbooks/remove-user.yml -e user_to_remove=day1
 ```
@@ -177,6 +180,60 @@ run fails and names it so that you can look before deleting it by hand.
 Rerunning is safe: once the account is gone, the playbook still clears its
 configured UID, unless another account holds that UID. `create-accounts.yml`
 would recreate the account empty and locked.
+
+## Collecting files
+
+`collect-files.yml` packs `src_path`, a directory or a file, on every
+contestant machine and copies it to `dest_dir` on the controller as
+`<machine>.tar.gz`, where `<machine>` is the name in the inventory, not the
+machine's own hostname. Beside each archive, `<machine>.manifest.json` lists
+every member with its type, size, modification time and, for files, its
+SHA-256. A relative `dest_dir` is taken from the directory you run
+`ansible-playbook` in; `collected/` there is ignored by Git.
+
+```sh
+ansible-playbook -i inventories/site/hosts.yml playbooks/collect-files.yml -f 50 -e account=day1 -e src_path=/home/day1/contest -e dest_dir=collected/day1
+```
+
+It refuses to start on a machine where `account` is unlocked or still has
+processes, so that nothing changes while it packs: end the contest with
+`account-control.yml -e op=logout` first. `-e live=true` skips that check.
+
+The run ends with a summary such as `collected 118 of 120 machines into
+...: 3456 files, 12.3 MiB`, followed by the machines where the path was
+missing or empty, where tar warned, where an archive was kept from an earlier
+run and the machines that failed. An archive from an earlier run is kept, so a
+rerun only fills the gaps; pass `-e overwrite=true` to replace it. An archive
+gets its name only once the controller has read it to the end, so an
+interrupted copy never passes for a complete one.
+
+The collection runs as root, so it never follows a contestant's symbolic
+links: it refuses a machine where `src_path`, or a directory above it, is a
+link, and packs links inside `src_path` as links. It also stays on the
+filesystem `src_path` is on. The archive goes to the controller through the
+SSH login without `become`, which would read it whole into memory. There is
+no size limit, so a contestant who fills the directory fills the controller's
+disk as well.
+
+### Moving a contestant
+
+To move a contestant to a spare machine during the contest, collect the old
+machine without waiting for a logout, then restore its archive on the new
+one:
+
+```sh
+ansible-playbook -i inventories/site/hosts.yml playbooks/collect-files.yml --limit seat-017 -e live=true -e src_path=/home/day1/contest -e dest_dir=collected/day1-moves
+ansible-playbook -i inventories/site/hosts.yml playbooks/restore-files.yml --limit seat-140 -e account=day1 -e src_path=/home/day1/contest -e archive=collected/day1-moves/seat-017.tar.gz
+```
+
+`restore-files.yml` runs on exactly one machine. It refuses an archive that
+holds anything but `src_path`, and a machine where `src_path` already exists
+and is not an empty directory, so it never overwrites. tar unpacks the archive
+with nothing but the account's user and group IDs, so whatever the archive
+holds can only land where the account could write anyway. The files belong to
+the account afterwards and keep the modes they had. Keep a note of which
+machine each contestant moved from: at the end of the day both machines are
+collected under their own names.
 
 ## Contest DNS and HTTPS
 
