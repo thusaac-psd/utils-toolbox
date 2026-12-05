@@ -2,6 +2,13 @@
 # Ends every session of account_name and kills every process of account_uid.
 # Used by account-control.yml (logout) and remove-user.yml.
 
+# kill -1 as root would take down the whole machine.
+- name: Refuse to kill the processes of a system UID
+  ansible.builtin.assert:
+    that: account_uid | int >= 1000
+    fail_msg: "Refusing to kill every process of UID {{ account_uid }}."
+    quiet: true
+
 # A lingering user's services start at boot without anyone logging in.
 - name: Stop the account's user services from starting without a login
   ansible.builtin.command: loginctl disable-linger {{ account_name }}
@@ -14,10 +21,17 @@
   changed_when: terminated.rc == 0
   failed_when: false  # Fails when nobody is logged in; the kill below catches the rest.
 
-# Zombies are already dead and only wait for their parent to reap them.
-# Killing again catches anything that was restarted.
+# kill(-1) run as the UID signals every process that UID may signal, and the
+# kernel blocks fork while it does, so a fork bomb cannot outrun it the way it
+# outruns pkill, which reads /proc first. setpriv drops root entirely (all
+# UIDs set, capabilities cleared), so this cannot reach other users'
+# processes; the kill permission depends on the UID alone. The shell's kill
+# is used because /bin/kill from procps 3.3 (Ubuntu 20.04) crashes on -1.
+# pkill then catches anything the account restarted, and zombies, already
+# dead, only wait for their parent to reap them.
 - name: Kill the account's processes until none is left alive
   ansible.builtin.shell: |
+    setpriv --reuid={{ account_uid }} --regid={{ account_uid }} --clear-groups /bin/sh -c 'kill -KILL -1' 2>/dev/null
     pkill -KILL -u {{ account_uid }}
     ! ps -o stat= -u {{ account_uid }} | grep -qv '^Z'
   register: leftover

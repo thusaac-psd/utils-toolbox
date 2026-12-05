@@ -103,8 +103,15 @@ locked, with its fixed UID and GID, so a deleted account's UID never passes to
 the next day's account. It stops on a machine where an account exists with
 other numbers, or where another user or group holds one of the numbers;
 renumbering would leave the account's files outside its home directory under
-the old UID. Rerunning it only creates missing accounts and never changes an
-existing one, so it is safe on a replaced machine during the contest.
+the old UID. Rerunning it only creates missing accounts and never locks or
+changes the password of an existing one, so it is safe on a replaced machine
+during the contest.
+
+It also removes the accounts' entries from `/etc/subuid` and `/etc/subgid`,
+which `useradd` fills in. Where `uidmap` is installed, those subordinate IDs
+would let a contestant run processes and write files under other UIDs
+(rootless containers, `unshare`), out of reach of the logout and removal
+below.
 
 `account-control.yml` takes `-e op=...` and, except for `status`,
 `-e account=...`:
@@ -114,7 +121,7 @@ existing one, so it is safe on a replaced machine during the contest.
 | `status` | Show whether each account exists, is locked and has people logged in. |
 | `unlock` | Lock every other contest account, then unlock this one, so only one day's account accepts logins. |
 | `lock` | Refuse new logins. People already logged in stay, but cannot unlock a locked screen. |
-| `logout` | Lock the account, end its sessions and kill its processes. Use this when the contest ends. |
+| `logout` | Lock the account, end its sessions and kill its processes, fork bombs included. Use this when the contest ends. |
 | `password` | Prompt for a new password and set it, keeping the account locked or unlocked as it was. |
 
 Every run checks the result on each machine, fails the machines that did not

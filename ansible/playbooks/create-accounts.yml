@@ -1,8 +1,8 @@
 ---
 # Creates every account in contest_accounts with its fixed UID and GID and its
-# password locked; account-control.yml unlocks them. Accounts that already
-# exist are left alone, so a rerun during the contest (for a replaced machine,
-# say) never locks or changes an account that is in use.
+# password locked, without subordinate IDs; account-control.yml unlocks them.
+# Accounts that already exist only lose any subordinate IDs, so a rerun during
+# the contest (for a replaced machine, say) never locks an account in use.
 - name: Create the contest accounts, locked
   hosts: contestants
   gather_facts: false
@@ -68,3 +68,16 @@
       loop_control:
         label: "{{ item.name }}"
       when: item.name not in ansible_facts.getent_passwd
+
+    # useradd gives each account 65536 subordinate UIDs and GIDs. Where uidmap
+    # is installed, they let the account run processes and write files under
+    # those IDs (rootless containers, unshare), out of reach of the UID that
+    # account-control.yml kills and remove-user.yml clears.
+    - name: Remove the subordinate UIDs and GIDs of the accounts
+      ansible.builtin.lineinfile:
+        path: "{{ item.0 }}"
+        regexp: "^({{ item.1.name | regex_escape }}|{{ item.1.uid }}):"
+        state: absent
+      loop: "{{ ['/etc/subuid', '/etc/subgid'] | product(contest_accounts) | list }}"
+      loop_control:
+        label: "{{ item.1.name }} in {{ item.0 }}"
