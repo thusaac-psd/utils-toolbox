@@ -1,0 +1,173 @@
+# Contest operations runbook
+
+A four-day OI contest: day0 is the practice session and day1–day3 are the
+contest days. Judging runs on CMS, and there are more contestant machines than
+contestants, with the extra ones kept as spares. This document lists, in order,
+which playbooks to run in each phase; see [README.md](README.md) for each
+playbook's parameters and details.
+
+Run every command from this directory (`ansible/`). The tables give only the
+playbook and its parameters; prefix each with
+`ansible-playbook -i inventories/site/hosts.yml playbooks/`. Commands in code
+blocks are complete. If any machine runs Ubuntu 20.04, use the
+`ansible-playbook` from ansible-core 2.19; see
+[Controller version](README.md#controller-version) in the README.
+
+## 1. Overall setup (1–2 days before the practice day)
+
+Do this on every contestant machine, spares included.
+
+### Prepare the inventory
+
+Copy `inventories/example` to `inventories/site`, then set up:
+
+- **Groups**: put every contestant machine in `contestants` and the time server
+  in `ntp_servers`. Machine names (seat numbers or IPs) must not change during
+  the four days: collected files are archived under them, and `--limit` uses
+  them to pick machines.
+- **Variables**: `contest_accounts` (day0–day3, with fixed UIDs),
+  `ufw_management_network`, `ufw_outbound_rules`, `contest_dns_records`
+  (`cms.ac` points to the CMS entry address), `contest_ntp_server`.
+- **Write the whole firewall allowlist up front**: port 443 on every web server
+  and UDP 123 on the time server, spare web servers included. `enable-ufw.yml`
+  works through the machines one at a time, so adding rules during the contest
+  is slow.
+- **Packages the image must include**: `ufw` and `systemd-timesyncd` on the
+  contestant machines, `chrony` on the time server. These playbooks install
+  missing packages with apt, and stop at that step if the internal network has
+  no apt mirror.
+
+### Order
+
+| Step | Playbook and parameters | Notes |
+| --- | --- | --- |
+| 1 | `discover.yml` | Finds the machines it can reach and writes `discovered.ini` |
+| 2 | `create-accounts.yml` | Creates day0–day3 in one go, all locked; prompts for the initial password |
+| 3 | `install-vscode-extensions.yml -e target_user=day0` | Optional. If you run it, run it once each for day0–day3; it is the only step that needs Internet access, so it must come before the firewall |
+| 4 | `setup-hosts-file.yml` | Writes `contest_dns_records` into `/etc/hosts`. Use either this or `setup-local-dns.yml`, not both |
+| 5 | `setup-ca.yml` | Run only if certificates are signed by the repository's own CA; see [to-do](#not-yet-covered-by-a-playbook) |
+| 6 | `sync-time.yml` | Set the time server's clock right before running it |
+| 7 | `disable-usb-storage.yml`, `disable-bluetooth.yml` | The first rebuilds the initramfs, about a minute per machine |
+| 8 | `enable-ufw.yml` | Run it last. It stops everything at the first machine that fails, so run it only on reachable machines (see below) |
+| 9 | `check.yml -f 50 -e phase=setup` | Setup is done only when every check passes |
+
+The full command for step 8:
+
+```sh
+ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/enable-ufw.yml --limit 'contestants:&reachable'
+```
+
+## 2. The daily cycle
+
+The steps below use day1 as the example; on other days substitute that day's
+account name. day0 has no previous day, so skip step 1 of "Before the contest".
+
+### Before the contest (the night before or that morning)
+
+1. If the previous day's account is still there, remove it and check.
+2. Set a new password for the day's account. All four accounts start with the
+   same password, so change it every day.
+3. Find the reachable machines again, then run the pre-contest check.
+
+```sh
+ansible-playbook -i inventories/site/hosts.yml playbooks/remove-user.yml -e user_to_remove=day0
+ansible-playbook -i inventories/site/hosts.yml playbooks/check.yml -f 50 -e phase=after -e account=day0
+ansible-playbook -i inventories/site/hosts.yml playbooks/account-control.yml -e op=password -e account=day1
+ansible-playbook -i inventories/site/hosts.yml playbooks/discover.yml
+ansible-playbook -i inventories/site/hosts.yml playbooks/check.yml -f 50 -e phase=before -e account=day1
+```
+
+### Contest start
+
+1. Unlock the day's account about 5 minutes before the start. Read the summary
+   line at the end, and rerun with `--limit` on any machines still locked.
+2. Announce the password when the contest starts.
+3. Run the during-contest check. Given the start time, it flags machines that
+   rebooted after the start; you can run it as often as you like during the
+   contest.
+
+```sh
+ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/account-control.yml --limit 'contestants:&reachable' -f 100 -e op=unlock -e account=day1
+ansible-playbook -i inventories/site/hosts.yml playbooks/check.yml -f 50 -e phase=during -e account=day1 -e "contest_start='YYYY-MM-DD HH:MM'"
+```
+
+### Incidents during the contest
+
+| Situation | Action |
+| --- | --- |
+| Can't log in on a machine | `account-control.yml --limit seat-017 -e op=status`, then `-e op=unlock -e account=day1` |
+| Machine frozen or fork bomb | On that machine, `-e op=logout` first, then `-e op=unlock` |
+| Rule violation or leaving early | `--limit` with `-e op=lock` or `-e op=logout` |
+| Move to a spare machine | See the commands below; record the move (old machine → new machine) by hand |
+| A web server changes address | Update `contest_dns_records` and rerun `setup-hosts-file.yml` on all contestant machines; the new address must already be on the firewall allowlist |
+| Send errata or extra files | `send-file.yml -e dest_owner=day1` |
+| Run a one-off command | `run-command.yml` |
+| Open the network for one machine for a while | `disable-ufw.yml --limit seat-017`, then `enable-ufw.yml --limit seat-017` when done |
+| Extra time | Just run `-e op=logout` later |
+
+Moving a contestant: collect the files from the old machine, seat-017, and
+restore them on the spare, seat-140.
+
+```sh
+ansible-playbook -i inventories/site/hosts.yml playbooks/collect-files.yml --limit seat-017 -e live=true -e src_path=/home/day1/contest -e dest_dir=collected/day1-moves
+ansible-playbook -i inventories/site/hosts.yml playbooks/restore-files.yml --limit seat-140 -e account=day1 -e src_path=/home/day1/contest -e archive=collected/day1-moves/seat-017.tar.gz
+```
+
+### Contest end
+
+1. Lock the account, log it out and kill its processes.
+2. Collect the files. Set `src_path` to the directory you actually collect.
+   Check the summary for machines that failed or where the path was missing; a
+   rerun only fills the gaps.
+3. Back up `collected/day1` somewhere other than the control machine.
+4. Remove the account and every file it owns, then check. Step 4 can also wait
+   until before the next day's contest.
+
+```sh
+ansible-playbook -i inventories/site/hosts.yml playbooks/account-control.yml -e op=logout -e account=day1
+ansible-playbook -i inventories/site/hosts.yml playbooks/collect-files.yml -f 50 -e account=day1 -e src_path=/home/day1/contest -e dest_dir=collected/day1
+ansible-playbook -i inventories/site/hosts.yml playbooks/remove-user.yml -e user_to_remove=day1
+ansible-playbook -i inventories/site/hosts.yml playbooks/check.yml -f 50 -e phase=after -e account=day1
+```
+
+### Day 0 doubles as an operations rehearsal
+
+- Note how long unlocking, collecting and removing accounts take across all
+  machines; if unlocking is too slow, raise `-f`.
+- Do one real seat move.
+- Confirm two things the tests don't cover: chrony on the time server is
+  actually serving time, and a real browser opens the contest site without a
+  certificate warning.
+
+## 3. Overall teardown (after day 3)
+
+Once the end-of-contest steps for day 3 have run,
+`check.yml -f 50 -e phase=after -e account=day3` should show all four accounts
+removed. The machines are our own, so the firewall, USB, hosts file and CA
+changes need no undoing. Back up `collected/`, and `pki/` too if you used the
+self-built CA.
+
+## Not needed this time
+
+- `setup-netrc.yml`, `configure-judgehost.yml`: DOMjudge only.
+- `setup-local-dns.yml`: needed only if you switch to resolving names with a
+  DNS server; don't use it together with `setup-hosts-file.yml`.
+
+## Not yet covered by a playbook
+
+- **Health checks for the CMS machines**: for the central server, web servers
+  and judge workers, the only check today is whether `discover.yml` reaches
+  them over SSH; `check.yml` doesn't look at them. Put them in the `judgehosts`
+  group and `sync-time.yml`, `setup-hosts-file.yml` and `setup-ca.yml` cover
+  them too. Keep the time server itself out of that group, or its chrony gets
+  replaced by systemd-timesyncd.
+- **Certificate for `cms.ac` (undecided)**: the current self-signed certificate
+  doesn't include the name `cms.ac`, so contestants opening `https://cms.ac`
+  get an invalid-certificate error. Either re-sign a certificate that includes
+  `cms.ac`, or set `contest_domain` to `cms.ac`, put the entry machine in
+  `https_servers` with `tls_server_names: [cms.ac]`, and issue it with
+  `setup-ca.yml`.
+- **Phone cables and hotspots**: `disable-usb-storage.yml` doesn't block MTP,
+  iPhones or USB tethering, and the firewall rules aren't tied to a network
+  interface, so they don't stop a phone hotspot either. For now the only
+  safeguard is collecting phones and proctoring.
