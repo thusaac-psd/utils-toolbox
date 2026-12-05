@@ -8,9 +8,9 @@
       prompt: "Enter the contest username to remove"
       private: false
   tasks:
-    - name: Only remove accounts listed in contest_managed_accounts
+    - name: Only remove accounts listed in contest_accounts
       ansible.builtin.assert:
-        that: user_to_remove in contest_managed_accounts
+        that: user_to_remove in contest_accounts | map(attribute='name') | list
 
     - name: Look up the account
       ansible.builtin.getent:

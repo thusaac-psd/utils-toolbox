@@ -1,0 +1,187 @@
+---
+# Controls logins to the contest accounts. Locking puts "!" in front of the
+# password hash, so unlocking brings back the same password.
+#
+#   -e op=status                 show every contest account on every machine
+#   -e op=unlock -e account=X    lock every other contest account, then unlock X
+#   -e op=lock -e account=X      refuse new logins to X; open sessions go on,
+#                                but a locked screen can no longer be unlocked
+#   -e op=logout -e account=X    lock X, end its sessions and kill its processes
+#   -e op=password -e account=X  set X's password (prompted), keeping X locked
+#                                or unlocked as it was
+- name: Control logins to the contest accounts
+  hosts: contestants
+  gather_facts: false
+  become: true
+  vars:
+    contest_account_names: "{{ contest_accounts | map(attribute='name') | list }}"
+    # Prints {"day0": {"uid": 2000, "password": "L", "logged_in": false,
+    # "processes": 0}, "day1": null, ...}, with null for a missing account.
+    # A user whose sessions are closing counts as logged out, and zombie
+    # processes do not count.
+    account_state_script: |
+      printf '{'
+      sep=
+      for u in {{ contest_account_names | map('quote') | join(' ') }}; do
+        if uid=$(id -u -- "$u" 2>/dev/null); then
+          password=$(passwd -S -- "$u" | cut -d ' ' -f 2)
+          case $(loginctl show-user -p State --value -- "$u" 2>/dev/null) in
+            active|online) logged_in=true ;;
+            *) logged_in=false ;;
+          esac
+          processes=$(ps -o stat= -u "$uid" | grep -vc '^Z')
+          printf '%s"%s":{"uid":%s,"password":"%s","logged_in":%s,"processes":%s}' \
+            "$sep" "$u" "$uid" "$password" "$logged_in" "$processes"
+        else
+          printf '%s"%s":null' "$sep" "$u"
+        fi
+        sep=,
+      done
+      echo '}'
+  tasks:
+    - name: Check the requested operation
+      ansible.builtin.assert:
+        that:
+          - op | default('') in ['status', 'unlock', 'lock', 'logout', 'password']
+          - op | default('') == 'status' or account | default('') in contest_account_names
+        fail_msg: >-
+          Pass -e op=status, or -e op=unlock|lock|logout|password together with
+          -e account=one of {{ contest_account_names | join(', ') }}.
+        quiet: true
+      run_once: true
+
+    - name: Read the new password
+      when: op == 'password' and new_password is not defined
+      run_once: true
+      block:
+        - name: Prompt for the new password
+          ansible.builtin.pause:
+            prompt: "New password for {{ account }}"
+            echo: false
+          register: password_entry
+          no_log: true
+
+        - name: Prompt for the new password again
+          ansible.builtin.pause:
+            prompt: "Repeat the new password for {{ account }}"
+            echo: false
+          register: password_repeat
+          no_log: true
+
+        - name: Refuse a mistyped password
+          ansible.builtin.assert:
+            that: password_entry.user_input == password_repeat.user_input
+            fail_msg: The two passwords differ.
+            quiet: true
+
+    - name: Hash the new password once for every machine
+      when: op == 'password'
+      run_once: true
+      block:
+        - name: Refuse an empty password
+          ansible.builtin.assert:
+            that: new_password_text | length > 0
+            fail_msg: The password is empty.
+            quiet: true
+          vars: &new_password_text
+            new_password_text: "{{ new_password if new_password is defined else password_entry.user_input }}"
+
+        - name: Hash the new password
+          ansible.builtin.set_fact:
+            new_password_hash: "{{ new_password_text | password_hash('sha512') }}"
+          vars: *new_password_text
+          no_log: true
+
+    - name: Read the state of the contest accounts
+      ansible.builtin.shell: "{{ account_state_script }}"
+      register: state_before
+      changed_when: false
+
+    - name: Keep the state for later tasks
+      ansible.builtin.set_fact:
+        account_states: "{{ state_before.stdout | from_json }}"
+        account_states_before: "{{ state_before.stdout | from_json }}"
+
+    - name: Refuse to unlock or set the password of a missing or passwordless account
+      ansible.builtin.assert:
+        that:
+          - account_states[account] is not none
+          - op == 'password' or account_states[account].password != 'NP'
+        fail_msg: >-
+          {{ account }} {{ 'does not exist; run create-accounts.yml' if account_states[account] is none
+          else 'has no password; set one with -e op=password' }}.
+        quiet: true
+      when: op in ['unlock', 'password']
+
+    - name: Lock or unlock the accounts
+      ansible.builtin.user:
+        name: "{{ item.key }}"
+        password_lock: "{{ item.value }}"
+      loop: "{{ account_states | contest_lock_changes(op, account | default('')) | dict2items }}"
+      loop_control:
+        label: "{{ ('lock ' if item.value else 'unlock ') ~ item.key }}"
+
+    # Passing the password alone would replace the "!" and unlock the account.
+    - name: Set the new password, keeping the account locked or unlocked
+      ansible.builtin.user:
+        name: "{{ account }}"
+        password: "{{ new_password_hash }}"
+        update_password: always
+        password_lock: "{{ account_states[account].password != 'P' }}"
+      when: op == 'password'
+
+    - name: End the account's sessions and kill its processes
+      when: op == 'logout' and account_states[account] is not none
+      block:
+        - name: End the account's login sessions
+          ansible.builtin.command: loginctl terminate-user {{ account }}
+          when: account_states[account].logged_in
+          changed_when: true
+          failed_when: false  # The kill below catches whatever is left.
+
+        - name: Kill the account's remaining processes
+          ansible.builtin.command: pkill -KILL -u {{ account_states[account].uid }}
+          register: killed
+          changed_when: killed.rc == 0
+          failed_when: killed.rc > 1
+
+        # Zombies are already dead and only wait for their parent to reap
+        # them. Killing again catches anything that was restarted.
+        - name: Wait until the account has no live processes left
+          ansible.builtin.shell: |
+            pkill -KILL -u {{ account_states[account].uid }}
+            ! ps -o stat= -u {{ account_states[account].uid }} | grep -qv '^Z'
+          register: leftover
+          until: leftover.rc == 0
+          retries: 10
+          delay: 1
+          changed_when: false
+
+    - name: Check the result
+      when: op != 'status'
+      block:
+        - name: Read the state of the contest accounts again
+          ansible.builtin.shell: "{{ account_state_script }}"
+          register: state_after
+          changed_when: false
+
+        - name: Keep the new state
+          ansible.builtin.set_fact:
+            account_states: "{{ state_after.stdout | from_json }}"
+
+        - name: Check that the accounts reached the requested state
+          ansible.builtin.assert:
+            that: problems | length == 0
+            fail_msg: "{{ problems | join('; ') }}"
+            quiet: true
+          vars:
+            problems: "{{ account_states | contest_access_problems(account_states_before, op, account) }}"
+
+    - name: Summarize the contest accounts on all machines
+      ansible.builtin.debug:
+        msg: >-
+          {{ ansible_play_hosts_all | contest_access_summary(
+               ansible_play_hosts_all | map('extract', hostvars) | map(attribute='account_states', default=none) | list,
+               contest_account_names,
+               ansible_play_hosts_all | difference(ansible_play_hosts)) }}
+      run_once: true

@@ -18,7 +18,8 @@ contest DNS server in `dns_servers` and web servers that need a certificate in
 | Playbook | Use |
 | --- | --- |
 | `discover.yml` | Write `discovered.ini` with a `reachable` group and `unreachable_hosts.log`. |
-| `create-user.yml` | Create an account. An existing account keeps its password. |
+| `create-accounts.yml` | Create the `contest_accounts` with fixed UIDs, locked. Existing accounts are left alone. See [Contest accounts](#contest-accounts). |
+| `account-control.yml` | Show, unlock, lock, log out or set the password of a contest account. See [Contest accounts](#contest-accounts). |
 | `remove-user.yml` | Kill the account's processes, delete its files in `/tmp`, `/var/tmp`, `/var/spool` and `/dev/shm`, then remove it with its home directory. |
 | `install-vscode-extensions.yml` | Install missing extensions for a user. Run before `enable-ufw.yml` blocks the Marketplace. |
 | `setup-netrc.yml` | Write per-host DOMjudge credentials to a user's `~/.netrc`. |
@@ -42,8 +43,10 @@ ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/enabl
 
 ## Variables
 
-- `contest_managed_accounts`: the only accounts `remove-user.yml` may remove.
-  It also refuses system accounts and the SSH login Ansible uses.
+- `contest_accounts`: `{name, uid}` of each contest account, one per day. Each
+  gets a group of the same name with GID equal to the UID. These are also the
+  only accounts `remove-user.yml` may remove; it refuses system accounts and
+  the SSH login Ansible uses as well.
 - `ufw_management_network`: CIDR allowed to SSH in. It must contain the address
   Ansible connects from, or the playbook stops before touching the firewall.
 - `ufw_outbound_rules`: `{ip, port, proto}` destinations contestants may reach.
@@ -69,6 +72,48 @@ The contest variables live in `group_vars/all.yml`. Copy that file from
 `ip,oj_username,oj_password`. Rows are matched against each host's
 `ansible_host`, or its inventory name when `ansible_host` is unset. A host
 without a row fails. Keep the CSV out of the repository.
+
+## Contest accounts
+
+Create all the accounts before the practice day. `create-accounts.yml` asks
+for one initial password and creates every account in `contest_accounts`
+locked, with its fixed UID and GID, so a deleted account's UID never passes to
+the next day's account. It stops on a machine where an account exists with
+other numbers, or where another user or group holds one of the numbers;
+renumbering would leave the account's files outside its home directory under
+the old UID. Rerunning it only creates missing accounts and never changes an
+existing one, so it is safe on a replaced machine during the contest.
+
+`account-control.yml` takes `-e op=...` and, except for `status`,
+`-e account=...`:
+
+| `op` | Effect |
+| --- | --- |
+| `status` | Show whether each account exists, is locked and has people logged in. |
+| `unlock` | Lock every other contest account, then unlock this one, so only one day's account accepts logins. |
+| `lock` | Refuse new logins. People already logged in stay, but cannot unlock a locked screen. |
+| `logout` | Lock the account, end its sessions and kill its processes. Use this when the contest ends. |
+| `password` | Prompt for a new password and set it, keeping the account locked or unlocked as it was. |
+
+Every run checks the result on each machine, fails the machines that did not
+reach it and ends with one line per account across all machines, e.g.
+`day1: unlocked 297 | locked 3: seat-017, seat-042, seat-101`. Rerun with
+`--limit` for the machines it names.
+
+Each contest day:
+
+```sh
+ansible-playbook -i inventories/site/hosts.yml playbooks/discover.yml
+# A few minutes before the start:
+ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/account-control.yml --limit 'contestants:&reachable' -f 100 -e op=unlock -e account=day1
+# When the contest ends:
+ansible-playbook -i inventories/site/hosts.yml playbooks/account-control.yml -e op=logout -e account=day1
+```
+
+Time an unlock of every machine on the practice day and raise `-f` if it is
+too slow; a macOS controller may need a higher `ulimit -n` for many forks.
+`-e new_password=...` skips the password prompt but leaves the password in the
+shell history.
 
 ## Contest DNS and HTTPS
 
