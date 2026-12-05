@@ -1,4 +1,7 @@
 ---
+# The SSH login Ansible uses on every machine.
+ansible_user: operator
+
 # Used by setup-local-dns.yml and setup-ca.yml. Every name must sit under
 # contest_domain: clients send only that domain to the contest DNS server,
 # and the contest CA can only sign names inside it.
