@@ -7,8 +7,9 @@
 #   restore-files.yml --limit seat-140 -e account=day1 -e src_path=/home/day1/contest -e archive=collected/day1-moves/seat-017.tar.gz
 #
 # The path must be missing or an empty directory on the new machine, so
-# nothing there is overwritten. A relative archive path is taken from the
-# directory ansible-playbook runs in.
+# nothing there is overwritten. If unpacking fails, what it wrote is removed
+# again, so the path is as it was and a rerun can start afresh. A relative
+# archive path is taken from the directory ansible-playbook runs in.
 - name: Restore collected files on a contestant machine
   hosts: contestants
   gather_facts: false
@@ -125,6 +126,31 @@
             tar --extract --gzip --file=- --keep-old-files --preserve-permissions
             --directory={{ restore_path | dirname | quote }}
             < {{ (restore_tmp.path ~ '/files.tar.gz') | quote }}
+          register: unpacked
+      rescue:
+        # tar stops at a member it cannot write, e.g. one under a symbolic link
+        # an earlier member made, or when the disk is full, leaving the rest.
+        # The path was missing or an empty directory before, so removing what
+        # is there brings it back. This runs as the account, which owns all
+        # that tar wrote, so it cannot reach anything else.
+        - name: Remove what the failed unpacking wrote, as the account
+          ansible.builtin.shell: >-
+            setpriv --reuid={{ ansible_facts.getent_passwd[account][1] }}
+            --regid={{ ansible_facts.getent_passwd[account][2] }} --clear-groups --
+            sh -c '
+            if [ -L "$1" ] || [ ! -d "$1" ]; then rm -f -- "$1"; exit; fi;
+            chmod -R u+rwX -- "$1";
+            find "$1" -mindepth 1 -delete;
+            [ "$2" = empty ] || rmdir -- "$1"' sh {{ restore_path | quote }} {{ target_state.stdout | quote }}
+          when: unpacked is defined and unpacked is failed
+
+        - name: Report the failed restore
+          ansible.builtin.fail:
+            msg: >-
+              {% if unpacked is defined and unpacked is failed %}Unpacking {{ restore_archive }} failed:
+              {{ unpacked.stderr_lines[:5] | join(' ') }}. What it wrote was removed again, so
+              {{ restore_path }} is as it was before.{% else %}Restoring failed before unpacking:
+              {{ ansible_failed_result.msg | default('see above') }}{% endif %}
       always:
         - name: Remove the archive from the machine
           ansible.builtin.file:

@@ -25,7 +25,8 @@ of usb-storage-vm.py, and goes through:
             sits under, a link is refused; a missing path is reported
   restore   the archive comes back with the same names, types, sizes, modes,
             owner and links; refused onto a non-empty path, at another path,
-            with a member outside src_path and on two machines
+            with a member outside src_path and on two machines; an archive
+            with a file under a link it makes fails and leaves nothing
   time      sync-time.yml makes timesyncd follow a fake NTP server in the
             guest; check.yml -e phase=before fails while that server is
             stopped
@@ -325,6 +326,17 @@ def test_release(vm, log, allowed_port, blocked_port):
             tar.addfile(info, io.BytesIO(b"") if kind == tarfile.REGTYPE else None)
     step("restore outside", "restore-files", *day0, "-e", "src_path=/home/day0/outside",
          "-e", f"archive={outside}", ok=False, contains=["point outside it"])
+    through_link = vm.work / "through-link.tar.gz"
+    with tarfile.open(through_link, "w:gz") as tar:
+        for name, kind, link in (("partial", tarfile.DIRTYPE, ""), ("partial/link", tarfile.SYMTYPE, "/tmp"),
+                                 ("partial/link/escaped.txt", tarfile.REGTYPE, "")):
+            info = tarfile.TarInfo(name)
+            info.type, info.linkname, info.mode = kind, link, 0o755
+            tar.addfile(info, io.BytesIO(b"") if kind == tarfile.REGTYPE else None)
+    step("restore through link", "restore-files", *day0, "-e", "src_path=/home/day0/partial",
+         "-e", f"archive={through_link}", ok=False, contains=["What it wrote was removed again"])
+    left = vm.ssh("ls -d /home/day0/partial /tmp/escaped.txt 2>/dev/null; true").strip()
+    expect(not left, f"restore through link: left behind: {left}")
     step("restore two machines", "restore-files", *restore, inventory=two_machines, ok=False,
          contains=["would reach 2 machines"])
 

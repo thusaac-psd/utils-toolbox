@@ -251,7 +251,10 @@ ansible-playbook -i inventories/site/hosts.yml playbooks/restore-files.yml --lim
 holds anything but `src_path`, and a machine where `src_path` already exists
 and is not an empty directory, so it never overwrites. tar unpacks the archive
 with nothing but the account's user and group IDs, so whatever the archive
-holds can only land where the account could write anyway. The files belong to
+holds can only land where the account could write anyway. If tar stops part
+way, at a member under a link an earlier member made or on a full disk, what
+it wrote is removed again, also as the account, so `src_path` is as it was
+and a rerun can start afresh. The files belong to
 the account afterwards and keep the modes they had. Keep a note of which
 machine each contestant moved from: at the end of the day both machines are
 collected under their own names.
