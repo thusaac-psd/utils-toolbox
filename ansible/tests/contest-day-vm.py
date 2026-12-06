@@ -8,6 +8,8 @@ of usb-storage-vm.py, and goes through:
             off an older /etc/hosts line, keeping the line's other name, and
             a rerun changes nothing; check.yml -e phase=setup passes, its
             dns check included
+  race      op=unlock for day0 and for day1 at once leave exactly one of
+            them unlocked
   during    day0 unlocked; a contestant writes files (links to /etc/shadow
             and /etc, a FIFO, a mode-000 file, a name with a space, 3 MB of
             random data) and leaves a process running; check.yml
@@ -53,6 +55,7 @@ own directory, kept on failure with the QEMU, console and Ansible logs.
 """
 
 import argparse
+import concurrent.futures
 import hashlib
 import importlib.util
 import io
@@ -225,6 +228,22 @@ def test_release(vm, log, allowed_port, blocked_port):
     out = step("hosts again", "setup-hosts-file")
     expect(re.search(r"changed=0\b", out), "hosts again: a rerun changed /etc/hosts")
     step("setup check", "check", "-e", "phase=setup", *early, contains=["every check passed"])
+
+    def unlock_alone(account):
+        command = [vm.ansible_playbook, "-i", str(vm.inventory), "playbooks/account-control.yml",
+                   "-e", "op=unlock", "-e", f"account={account}"]
+        env = dict(os.environ, ANSIBLE_HOST_KEY_CHECKING="False", ANSIBLE_NOCOLOR="1")
+        result = subprocess.run(command, cwd=ANSIBLE_DIR, env=env, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        (vm.work / f"ansible-race-{account}.log").write_text(" ".join(command) + "\n\n" + result.stdout)
+        return result.returncode
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        codes = list(pool.map(unlock_alone, ["day0", "day1"]))
+    status = vm.ssh("for u in day0 day1; do passwd -S $u | cut -d ' ' -f 2; done").split()
+    expect(status.count("P") == 1 and 0 in codes,
+           f"race: two unlocks at once exited {codes} and left day0, day1 {status}")
+    log(f"race: two unlocks at once exited {codes}, leaving day0, day1 {' '.join(status)}")
 
     step("unlock", "account-control", "-e", "op=unlock", *day0)
     vm.ssh(CONTEST_FILES)

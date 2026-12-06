@@ -144,6 +144,11 @@ reach it and ends with one line per account across all machines, e.g.
 `day1: unlocked 297 | locked 3: seat-017, seat-042, seat-101`. Rerun with
 `--limit` for the machines it names.
 
+Each machine takes its locks and unlocks one run at a time, reading the
+accounts again first, so two runs at once never leave two accounts unlocked:
+after `op=unlock` for `day1` and for `day2` together, each machine has the
+account of whichever run reached it last, and the other run fails there.
+
 Each contest day:
 
 ```sh

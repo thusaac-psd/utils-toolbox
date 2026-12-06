@@ -44,23 +44,6 @@ def _password(states, name):
     return (states.get(name) or {}).get("password")
 
 
-def contest_lock_changes(states, op, account):
-    """Map each account whose lock must change to True (lock) or False (unlock).
-
-    Accounts to lock come first, so that unlocking one account never leaves
-    two open at once, even briefly. Missing accounts are skipped.
-    """
-    if op == "unlock":
-        wanted = {name: True for name in states if name != account}
-        wanted[account] = False
-    elif op in ("lock", "logout"):
-        wanted = {account: True}
-    else:
-        return {}
-    return {name: lock for name, lock in wanted.items()
-            if states.get(name) is not None and (_password(states, name) == LOCKED) != lock}
-
-
 def contest_access_problems(after, before, op, account):
     """List how the account states after an operation differ from its goal."""
     problems = []
@@ -142,7 +125,6 @@ class FilterModule:
     def filters(self):
         return {
             "contest_account_clashes": contest_account_clashes,
-            "contest_lock_changes": contest_lock_changes,
             "contest_access_problems": contest_access_problems,
             "contest_access_summary": contest_access_summary,
             "contest_wipe_summary": contest_wipe_summary,
