@@ -144,11 +144,6 @@ reach it and ends with one line per account across all machines, e.g.
 `day1: unlocked 297 | locked 3: seat-017, seat-042, seat-101`. Rerun with
 `--limit` for the machines it names.
 
-Each machine takes its locks and unlocks one run at a time, reading the
-accounts again first, so two runs at once never leave two accounts unlocked:
-after `op=unlock` for `day1` and for `day2` together, each machine has the
-account of whichever run reached it last, and the other run fails there.
-
 Each contest day:
 
 ```sh
@@ -222,11 +217,7 @@ missing or empty, where tar warned, where an archive was kept from an earlier
 run and the machines that failed. An archive from an earlier run is kept, so a
 rerun only fills the gaps; pass `-e overwrite=true` to replace it. An archive
 gets its name only once the controller has read it to the end, so an
-interrupted copy never passes for a complete one. A rerun reads every earlier
-archive to the end again and keeps it only if its SHA-256 and every member
-match its manifest; one that is damaged or has no manifest is collected again, which
-the summary reports, and stays as it is if that fails. Rerun before
-`remove-user.yml`, which leaves nothing to collect again.
+interrupted copy never passes for a complete one.
 
 The collection runs as root, so it never follows a contestant's symbolic
 links: it refuses a machine where `src_path`, or a directory above it, is a
@@ -251,10 +242,7 @@ ansible-playbook -i inventories/site/hosts.yml playbooks/restore-files.yml --lim
 holds anything but `src_path`, and a machine where `src_path` already exists
 and is not an empty directory, so it never overwrites. tar unpacks the archive
 with nothing but the account's user and group IDs, so whatever the archive
-holds can only land where the account could write anyway. If tar stops part
-way, at a member under a link an earlier member made or on a full disk, what
-it wrote is removed again, also as the account, so `src_path` is as it was
-and a rerun can start afresh. The files belong to
+holds can only land where the account could write anyway. The files belong to
 the account afterwards and keep the modes they had. Keep a note of which
 machine each contestant moved from: at the end of the day both machines are
 collected under their own names.
@@ -373,14 +361,16 @@ then fails every machine with a problem, so the run exits non-zero.
 
 With `phase=after`, the `accounts` check searches the disk for files with the
 UIDs of the removed accounts, as `remove-user.yml` does, and lists any it
-finds per machine; rerunning `remove-user.yml` removes them. That search reads
-the whole disk, so the other phases check only for processes.
+finds per machine; rerunning `remove-user.yml` removes them. One search covers
+all the removed accounts, so it reads the whole disk once, half of what
+`remove-user.yml` reads; the other phases check only for processes.
 
 `dns`, `https`, `time` and `reboot` are left out when there is nothing to
 check. Leave out others with `-e skip=firewall,time`, e.g. during the setup
 before `enable-ufw.yml` has run. The play before it checks that dnsmasq runs
 on `dns_servers` and chrony on `ntp_servers`. Network probes time out after 3
-seconds, so a run takes a few seconds per batch of `-f` machines.
+seconds, so a run takes a few seconds per batch of `-f` machines, plus the
+disk search with `phase=after`.
 
 ## Testing a contest day
 

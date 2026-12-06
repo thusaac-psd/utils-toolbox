@@ -23,9 +23,7 @@ def contest_collect_summary(hosts, results, dest_dir, failed):
 
     results lists each host's collect_result, or None for a host that never
     set one: {"state": "collected", "files": n, "bytes": n, "warnings":
-    bool}, {"state": "missing"} or {"state": "kept"}. "mismatched": true
-    marks a machine whose archive from an earlier run did not match its
-    manifest and was not kept.
+    bool}, {"state": "missing"} or {"state": "kept"}.
     """
     failed = list(failed)
     collected = [(host, result) for host, result in zip(hosts, results)
@@ -46,10 +44,6 @@ def contest_collect_summary(hosts, results, dest_dir, failed):
     if warned:
         lines.append(f"tar warned, e.g. of files changing while it read them, on {len(warned)}: "
                      f"{_host_list(warned)}")
-    mismatched = [host for host, result in zip(hosts, results) if result and result.get("mismatched")]
-    if mismatched:
-        lines.append(f"earlier archive unreadable or not matching its manifest, collected again, "
-                     f"on {len(mismatched)}: {_host_list(mismatched)}")
     if by_state.get("kept"):
         lines.append(f"already collected, archive kept on {len(by_state['kept'])}: "
                      f"{_host_list(by_state['kept'])}")

@@ -210,16 +210,17 @@ def _applicable(expect):
     return [check for check in CHECKS if applies.get(check, True) and check not in expect["skip"]]
 
 
-def contest_check_problems(facts, expect, owned_files=()):
+def contest_check_problems(facts, expect, owned_files=None):
     """Map every check that applies to the problems found, [] when none.
 
-    owned_files lists the results of contest_owned_files, run without
-    removing for the UID of each removed account, looped over the account
-    names; skipped results are ignored.
+    owned_files is the result of contest_owned_files, run once without
+    removing for the UIDs of the removed accounts; a skipped result has no
+    by_uid and is ignored.
     """
+    by_uid = (owned_files or {}).get("by_uid") or {}
     facts = dict(facts, removed_files={
-        result["item"]: result["remaining_count"] for result in owned_files
-        if not result.get("skipped") and "remaining_count" in result})
+        name: by_uid[str(uid)]["remaining_count"] for name, uid in expect["uids"].items()
+        if str(uid) in by_uid})
     checks = {"accounts": _accounts, "firewall": _firewall, "dns": _dns, "network": _network,
               "https": _https, "usb": _usb, "bluetooth": _bluetooth, "time": _time, "disk": _disk,
               "reboot": _reboot}

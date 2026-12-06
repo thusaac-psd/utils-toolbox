@@ -8,15 +8,20 @@ description:
   - Runs GNU find on each local, writable filesystem, removes the files and
     empty directories that I(uid) owns, then searches again and returns what
     is left.
+  - With I(uids), one search covers several UIDs and I(by_uid) says what
+    each still owns, so the disk is read once however many there are.
   - find never crosses into another filesystem and mount points are never
     removed, so network shares, removable media under /media and other users'
     runtime directories are left alone. Paths longer than PATH_MAX and names
     with newlines are handled.
 options:
   uid:
-    description: The UID whose files to remove.
+    description: The UID whose files to remove. Give this or I(uids).
     type: int
-    required: true
+  uids:
+    description: Several UIDs, searched for in one pass. Give this or I(uid).
+    type: list
+    elements: int
   remove:
     description: Remove the files. When false, or in check mode, only search.
     type: bool
@@ -42,6 +47,11 @@ remaining:
 errors:
   description: Messages from find, such as mount points it could not read.
   type: list
+by_uid:
+  description:
+    - For each UID searched, as a string, C(remaining_count) and
+      C(remaining) as above but for that UID alone.
+  type: dict
 """
 
 import os
@@ -78,7 +88,7 @@ def is_under(path, top):
     return path == top or path.startswith(top.rstrip("/") + "/")
 
 
-def search_roots(mounts, uid):
+def search_roots(mounts, uids):
     roots = []
     for path, fstype, read_only in mounts:
         if fstype not in LOCAL_FSTYPES or read_only or path in roots:
@@ -88,7 +98,7 @@ def search_roots(mounts, uid):
         # Other users' runtime directories are private to them, and root
         # cannot even stat the FUSE mounts (gvfs, document portal) inside.
         runtime = re.match(r"^/run/user/(\d+)(/|$)", path)
-        if runtime and int(runtime.group(1)) != uid:
+        if runtime and int(runtime.group(1)) not in uids:
             continue
         roots.append(path)
     return roots
@@ -98,8 +108,12 @@ def glob_escape(path):
     return re.sub(r"([*?\[\]\\])", r"\\\1", path)
 
 
-def run_find(module, root, mount_points, uid, remove):
-    argv = ["find", root, "-xdev", "-mindepth", "1", "-uid", str(uid)]
+def run_find(module, root, mount_points, uids, remove):
+    """Return ([(uid, path)], errors) for what find matched under root."""
+    owners = []
+    for uid in uids:
+        owners += ["-o", "-uid", str(uid)] if owners else ["-uid", str(uid)]
+    argv = ["find", root, "-xdev", "-mindepth", "1", "("] + owners + [")"]
     # find visits a mount point inside root without descending into it; never
     # report or remove one, whoever owns it.
     for mount_point in mount_points:
@@ -109,11 +123,16 @@ def run_find(module, root, mount_points, uid, remove):
         # -delete works depth first, so a directory is empty by the time it is
         # tested unless it holds files of other users.
         argv += ["(", "!", "-type", "d", "-o", "-empty", ")", "-delete"]
-    argv.append("-print0")
+    # The owner first, as a number, so one search can serve several UIDs.
+    argv += ["-printf", "%U %p\\0"]
     rc, out, err = module.run_command(argv, encoding=None)
-    paths = [path.decode("utf-8", "backslashreplace") for path in out.split(b"\0") if path]
+    found = []
+    for record in out.split(b"\0"):
+        if record:
+            owner, path = record.split(b" ", 1)
+            found.append((int(owner), path.decode("utf-8", "backslashreplace")))
     errors = err.decode("utf-8", "backslashreplace").splitlines() if rc else []
-    return paths, errors
+    return found, errors
 
 
 def sample(paths):
@@ -125,28 +144,39 @@ def sample(paths):
 
 def main():
     module = AnsibleModule(
-        argument_spec={"uid": {"type": "int", "required": True},
+        argument_spec={"uid": {"type": "int"},
+                       "uids": {"type": "list", "elements": "int"},
                        "remove": {"type": "bool", "default": True}},
+        required_one_of=[("uid", "uids")],
+        mutually_exclusive=[("uid", "uids")],
         supports_check_mode=True,
     )
-    uid = module.params["uid"]
-    if uid < 1000:
-        module.fail_json(msg="Refusing to remove the files of system UID %d." % uid)
+    uids = [module.params["uid"]] if module.params["uid"] is not None else module.params["uids"]
+    if not uids:
+        module.fail_json(msg="No UID given.")
+    for uid in uids:
+        if uid < 1000:
+            module.fail_json(msg="Refusing to remove the files of system UID %d." % uid)
     remove = module.params["remove"] and not module.check_mode
 
     mounts = read_mounts()
     mount_points = [path for path, _, _ in mounts]
-    roots = [root for root in search_roots(mounts, uid) if os.path.isdir(root)]
+    roots = [root for root in search_roots(mounts, uids) if os.path.isdir(root)]
 
     removed, remaining, errors = [], [], []
     for root in roots:
         if remove:
-            paths, messages = run_find(module, root, mount_points, uid, remove=True)
-            removed += paths
+            found, messages = run_find(module, root, mount_points, uids, remove=True)
+            removed += [path for _, path in found]
             errors += messages
-        paths, messages = run_find(module, root, mount_points, uid, remove=False)
-        remaining += paths
+        found, messages = run_find(module, root, mount_points, uids, remove=False)
+        remaining += found
         errors += messages
+
+    by_uid = {}
+    for uid in uids:
+        paths = [path for owner, path in remaining if owner == uid]
+        by_uid[str(uid)] = {"remaining_count": len(paths), "remaining": sample(paths)}
 
     module.exit_json(
         changed=bool(removed) or (module.check_mode and module.params["remove"] and bool(remaining)),
@@ -154,8 +184,9 @@ def main():
         removed_count=len(removed),
         removed=sample(removed),
         remaining_count=len(remaining),
-        remaining=sample(remaining),
+        remaining=sample([path for _, path in remaining]),
         errors=errors,
+        by_uid=by_uid,
     )
 
 

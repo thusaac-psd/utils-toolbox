@@ -113,39 +113,13 @@
         quiet: true
       when: op in ['unlock', 'password']
 
-    # Two runs at once, such as op=unlock for day1 and for day2, would each act
-    # on what they read before and leave both accounts unlocked. The accounts
-    # are read again and changed under a lock on the machine instead, so the
-    # second run locks what the first unlocked, and the first then fails its
-    # check. Accounts to lock come first, so that unlocking one account never
-    # leaves two open at once, even briefly. Only root may open the lock file:
-    # flock works on a file opened for reading, so a contestant who could read
-    # it could hold the lock and stall the logout at the end of the contest.
     - name: Lock or unlock the accounts
-      ansible.builtin.shell: |
-        set -e
-        umask 077
-        exec 9>/run/contest-accounts.lock
-        chmod 600 /run/contest-accounts.lock
-        flock -w 60 9 || { echo 'Another run has held /run/contest-accounts.lock for 60 s.' >&2; exit 1; }
-        status() { passwd -S -- "$1" 2>/dev/null | cut -d ' ' -f 2; }
-        for u in {{ lock_names | map('quote') | join(' ') }}; do
-          case $(status "$u") in
-            '' | L) ;;
-            *) usermod --lock -- "$u"; echo "locked $u" ;;
-          esac
-        done
-        {% if op == 'unlock' %}
-        if [ "$(status {{ account | quote }})" = L ]; then
-          usermod --unlock -- {{ account | quote }}
-          echo 'unlocked {{ account }}'
-        fi
-        {% endif %}
-      vars:
-        lock_names: "{{ contest_account_names | reject('equalto', account) | list if op == 'unlock' else [account] }}"
-      register: lock_changes
-      changed_when: lock_changes.stdout | length > 0
-      when: op in ['unlock', 'lock', 'logout']
+      ansible.builtin.user:
+        name: "{{ item.key }}"
+        password_lock: "{{ item.value }}"
+      loop: "{{ account_states | contest_lock_changes(op, account | default('')) | dict2items }}"
+      loop_control:
+        label: "{{ ('lock ' if item.value else 'unlock ') ~ item.key }}"
 
     # Passing the password alone would replace the "!" and unlock the account.
     - name: Set the new password, keeping the account locked or unlocked

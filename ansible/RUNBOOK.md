@@ -133,11 +133,12 @@ and on the new machine. From the next day on it needs nothing more.
 1. Lock the account, log it out and kill its processes. Read the summary
    line at the end: a machine it could not reach is still unlocked, and its
    contestant can keep working offline. Reconnect it and rerun with
-   `--limit`; collecting and removing the account refuse it until then.
+   `--limit`. Until then, collecting refuses that machine, and removing the
+   account stops on every machine, removing nothing, while it is still
+   unlocked on any of them.
 2. Collect the files. Set `src_path` to the directory you actually collect.
    Check the summary for machines that failed or where the path was missing; a
-   rerun only fills the gaps, and collects again any earlier archive that is
-   damaged or no longer matches its manifest.
+   rerun only fills the gaps.
 3. Back up `collected/day1` somewhere other than the control machine.
 4. Remove the account and every file it owns, then check. Step 4 can also wait
    until before the next day's contest.

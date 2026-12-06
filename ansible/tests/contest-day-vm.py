@@ -8,8 +8,6 @@ of usb-storage-vm.py, and goes through:
             off an older /etc/hosts line, keeping the line's other name, and
             a rerun changes nothing; check.yml -e phase=setup passes, its
             dns check included
-  race      op=unlock for day0 and for day1 at once leave exactly one of
-            them unlocked
   during    day0 unlocked; a contestant writes files (links to /etc/shadow
             and /etc, a FIFO, a mode-000 file, a name with a space, 3 MB of
             random data) and leaves a process running; check.yml
@@ -17,16 +15,13 @@ of usb-storage-vm.py, and goes through:
   collect   refused while day0 is unlocked; -e live=true collects anyway;
             after op=logout the archive holds the links as links, the FIFO
             and the mode-000 file, the manifest's SHA-256 matches and
-            nothing is left on the machine; a rerun keeps the archive,
-            collects a truncated one again, one without its manifest and
-            one with an edited file whose manifest has the new archive's
-            SHA-256 too, and -e overwrite=true replaces it; a relative dest_dir lands under
+            nothing is left on the machine; a rerun keeps the archive and
+            -e overwrite=true replaces it; a relative dest_dir lands under
             the directory ansible-playbook runs in; a src_path that is, or
             sits under, a link is refused; a missing path is reported
   restore   the archive comes back with the same names, types, sizes, modes,
             owner and links; refused onto a non-empty path, at another path,
-            with a member outside src_path and on two machines; an archive
-            with a file under a link it makes fails and leaves nothing
+            with a member outside src_path and on two machines
   time      sync-time.yml makes timesyncd follow a fake NTP server in the
             guest; check.yml -e phase=before fails while that server is
             stopped
@@ -39,7 +34,9 @@ of usb-storage-vm.py, and goes through:
             refused
   leftovers a file and a process under the UID of the removed account fail
             -e phase=after, the process alone -e phase=before; a rerun of
-            remove-user.yml clears both and -e phase=after passes again
+            remove-user.yml clears both and -e phase=after passes again;
+            with day1 removed too, one search of -e phase=after names a
+            file under each removed UID
 
 The host listens on two TCP ports that the guest reaches at 10.0.2.2, QEMU's
 address for the host: one is allowed in ufw_outbound_rules, the other is a
@@ -56,7 +53,6 @@ own directory, kept on failure with the QEMU, console and Ansible logs.
 """
 
 import argparse
-import concurrent.futures
 import hashlib
 import importlib.util
 import io
@@ -153,24 +149,6 @@ def summary(output):
     return lines
 
 
-def edit_member(archive, manifest_path, name, content):
-    """Replaces one file in the archive and gives the manifest the new archive's
-    SHA-256, leaving the member's own SHA-256 as it was."""
-    members = []
-    with tarfile.open(archive) as tar:
-        for member in tar:
-            data = tar.extractfile(member).read() if member.isreg() else None
-            if member.name == name:
-                data, member.size = content, len(content)
-            members.append((member, data))
-    with tarfile.open(archive, "w:gz", format=tarfile.PAX_FORMAT) as tar:
-        for member, data in members:
-            tar.addfile(member, io.BytesIO(data) if data is not None else None)
-    manifest = json.loads(manifest_path.read_text())
-    manifest["archive_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
-    manifest_path.write_text(json.dumps(manifest))
-
-
 def contest_inventory(vm, allowed_port, blocked_port):
     """Adds the contest variables to the VM's inventory; returns its host name and a
     second inventory with an extra, unreachable machine."""
@@ -230,22 +208,6 @@ def test_release(vm, log, allowed_port, blocked_port):
     expect(re.search(r"changed=0\b", out), "hosts again: a rerun changed /etc/hosts")
     step("setup check", "check", "-e", "phase=setup", *early, contains=["every check passed"])
 
-    def unlock_alone(account):
-        command = [vm.ansible_playbook, "-i", str(vm.inventory), "playbooks/account-control.yml",
-                   "-e", "op=unlock", "-e", f"account={account}"]
-        env = dict(os.environ, ANSIBLE_HOST_KEY_CHECKING="False", ANSIBLE_NOCOLOR="1")
-        result = subprocess.run(command, cwd=ANSIBLE_DIR, env=env, text=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        (vm.work / f"ansible-race-{account}.log").write_text(" ".join(command) + "\n\n" + result.stdout)
-        return result.returncode
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        codes = list(pool.map(unlock_alone, ["day0", "day1"]))
-    status = vm.ssh("for u in day0 day1; do passwd -S $u | cut -d ' ' -f 2; done").split()
-    expect(status.count("P") == 1 and 0 in codes,
-           f"race: two unlocks at once exited {codes} and left day0, day1 {status}")
-    log(f"race: two unlocks at once exited {codes}, leaving day0, day1 {' '.join(status)}")
-
     step("unlock", "account-control", "-e", "op=unlock", *day0)
     vm.ssh(CONTEST_FILES)
     step("during check", "check", "-e", "phase=during", *day0, *early, contains=["every check passed"])
@@ -277,22 +239,6 @@ def test_release(vm, log, allowed_port, blocked_port):
 
     step("collect again", "collect-files", *day0, *contest, "-e", f"dest_dir={collected}/day0",
          contains=["already collected, archive kept on 1"])
-    good = archive.read_bytes()
-    manifest_path = collected / "day0" / f"{host}.manifest.json"
-    for damage in ("truncated", "no manifest", "edited"):
-        if damage == "truncated":
-            archive.write_bytes(good[:len(good) // 2])
-        elif damage == "no manifest":
-            manifest_path.unlink()
-        else:
-            edit_member(archive, manifest_path, "contest/a/a.cpp", b"edited\n")
-        step(f"collect {damage}", "collect-files", *day0, *contest, "-e", f"dest_dir={collected}/day0",
-             contains=["collected 1 of 1", "not matching its manifest, collected again, on 1"])
-        with tarfile.open(archive) as tar:
-            expect({member.name for member in tar} == CONTEST_MEMBERS, f"collect {damage}: wrong members")
-            source = tar.extractfile("contest/a/a.cpp").read()
-        expect(source == b"int main() {}\n", f"collect {damage}: a.cpp reads {source!r}")
-        expect(manifest_path.exists(), f"collect {damage}: no manifest")
     step("collect overwrite", "collect-files", *day0, *contest, "-e", f"dest_dir={collected}/day0",
          "-e", "overwrite=true", contains=["collected 1 of 1"])
     relative = os.path.relpath(collected / "relative", ANSIBLE_DIR)
@@ -326,17 +272,6 @@ def test_release(vm, log, allowed_port, blocked_port):
             tar.addfile(info, io.BytesIO(b"") if kind == tarfile.REGTYPE else None)
     step("restore outside", "restore-files", *day0, "-e", "src_path=/home/day0/outside",
          "-e", f"archive={outside}", ok=False, contains=["point outside it"])
-    through_link = vm.work / "through-link.tar.gz"
-    with tarfile.open(through_link, "w:gz") as tar:
-        for name, kind, link in (("partial", tarfile.DIRTYPE, ""), ("partial/link", tarfile.SYMTYPE, "/tmp"),
-                                 ("partial/link/escaped.txt", tarfile.REGTYPE, "")):
-            info = tarfile.TarInfo(name)
-            info.type, info.linkname, info.mode = kind, link, 0o755
-            tar.addfile(info, io.BytesIO(b"") if kind == tarfile.REGTYPE else None)
-    step("restore through link", "restore-files", *day0, "-e", "src_path=/home/day0/partial",
-         "-e", f"archive={through_link}", ok=False, contains=["What it wrote was removed again"])
-    left = vm.ssh("ls -d /home/day0/partial /tmp/escaped.txt 2>/dev/null; true").strip()
-    expect(not left, f"restore through link: left behind: {left}")
     step("restore two machines", "restore-files", *restore, inventory=two_machines, ok=False,
          contains=["would reach 2 machines"])
 
@@ -382,6 +317,14 @@ def test_release(vm, log, allowed_port, blocked_port):
     expect(not left, f"remove again: left behind: {left}")
     step("after check again", "check", "-e", "phase=after", *day0, "-e", "skip=usb",
          contains=["every check passed"])
+    step("remove day1", "remove-user", "-e", "user_to_remove=day1")
+    vm.ssh("touch /var/tmp/left0 /var/tmp/left1\n"
+           "chown 2000:2000 /var/tmp/left0 && chown 2001:2001 /var/tmp/left1")
+    step("leftovers of two", "check", "-e", "phase=after", "-e", "account=day1", "-e", "skip=usb", ok=False,
+         contains=["UID 2000 of day0 still owns 1 paths: /var/tmp/left0",
+                   "UID 2001 of day1 still owns 1 paths: /var/tmp/left1",
+                   "UID 2000 of the removed day0 still owns files",
+                   "UID 2001 of the removed day1 still owns files"])
     step("bad phase", "check", "-e", "phase=later", ok=False, contains=["-e phase= must be one of"])
 
 

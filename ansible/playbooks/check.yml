@@ -35,6 +35,9 @@
   vars:
     contest_account_names: "{{ contest_accounts | map(attribute='name') | list }}"
     contest_account_uids: "{{ contest_accounts | items2dict(key_name='name', value_name='uid') }}"
+    check_removed_accounts: >-
+      {{ check_expect.accounts | dict2items | selectattr('value', 'equalto', 'absent')
+         | map(attribute='key') | list }}
     check_phase: "{{ phase | default('') }}"
     check_skip: "{{ skip | default('') | split(',') | map('trim') | select | list }}"
     check_contestants: "{{ groups['contestants'] }}"
@@ -83,29 +86,29 @@
         space_paths: "{{ check_free_space_paths | default(['/home', '/tmp']) }}"
       register: probe
 
-    # The account is gone, yet files with its UID may be left: missed by
-    # remove-user.yml, or put back later, e.g. by hand or from a backup. The
-    # search reads every local filesystem, so it runs only after remove-user.yml.
+    # The accounts are gone, yet files with their UIDs may be left: missed by
+    # remove-user.yml, or put back later, e.g. by hand or from a backup. One
+    # search reads every local filesystem for all of their UIDs at once, so it
+    # runs only after remove-user.yml.
     - name: Look for files that the UIDs of removed accounts still own
       contest_owned_files:
-        uid: "{{ contest_account_uids[item] | int }}"
+        uids: "{{ check_removed_accounts | map('extract', contest_account_uids) | map('int') | list }}"
         remove: false
-      loop: >-
-        {{ check_expect.accounts | dict2items | selectattr('value', 'equalto', 'absent')
-           | map(attribute='key') | list }}
       register: removed_files
-      when: check_phase == 'after' and 'accounts' not in check_skip
+      when: check_phase == 'after' and 'accounts' not in check_skip and check_removed_accounts | length > 0
 
     - name: Show the files that the UIDs of removed accounts still own
       ansible.builtin.debug:
-        msg: "UID {{ contest_account_uids[item.item] }} of {{ item.item }} still owns {{ item.remaining_count }} paths: {{ item.remaining | join(', ') }}"
-      loop: "{{ removed_files.results | default([]) | selectattr('remaining_count', 'defined') | selectattr('remaining_count') | list }}"
-      loop_control:
-        label: "{{ item.item }}"
+        msg: "UID {{ uid }} of {{ item }} still owns {{ found.remaining_count }} paths: {{ found.remaining | join(', ') }}"
+      loop: "{{ check_removed_accounts if removed_files.by_uid is defined else [] }}"
+      vars:
+        uid: "{{ contest_account_uids[item] }}"
+        found: "{{ removed_files.by_uid[uid | string] }}"
+      when: found.remaining_count > 0
 
     - name: Compare it with what the contest needs
       ansible.builtin.set_fact:
-        check_problems: "{{ probe.facts | contest_check_problems(check_expect, removed_files.results | default([])) }}"
+        check_problems: "{{ probe.facts | contest_check_problems(check_expect, removed_files) }}"
 
     - name: Summarize the checks on all machines
       ansible.builtin.debug:
