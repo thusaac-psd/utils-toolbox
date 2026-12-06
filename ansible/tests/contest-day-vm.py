@@ -16,8 +16,9 @@ of usb-storage-vm.py, and goes through:
             after op=logout the archive holds the links as links, the FIFO
             and the mode-000 file, the manifest's SHA-256 matches and
             nothing is left on the machine; a rerun keeps the archive,
-            collects a truncated one again and one without its manifest too,
-            and -e overwrite=true replaces it; a relative dest_dir lands under
+            collects a truncated one again, one without its manifest and
+            one with an edited file whose manifest has the new archive's
+            SHA-256 too, and -e overwrite=true replaces it; a relative dest_dir lands under
             the directory ansible-playbook runs in; a src_path that is, or
             sits under, a link is refused; a missing path is reported
   restore   the archive comes back with the same names, types, sizes, modes,
@@ -148,6 +149,24 @@ def summary(output):
     return lines
 
 
+def edit_member(archive, manifest_path, name, content):
+    """Replaces one file in the archive and gives the manifest the new archive's
+    SHA-256, leaving the member's own SHA-256 as it was."""
+    members = []
+    with tarfile.open(archive) as tar:
+        for member in tar:
+            data = tar.extractfile(member).read() if member.isreg() else None
+            if member.name == name:
+                data, member.size = content, len(content)
+            members.append((member, data))
+    with tarfile.open(archive, "w:gz", format=tarfile.PAX_FORMAT) as tar:
+        for member, data in members:
+            tar.addfile(member, io.BytesIO(data) if data is not None else None)
+    manifest = json.loads(manifest_path.read_text())
+    manifest["archive_sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+
+
 def contest_inventory(vm, allowed_port, blocked_port):
     """Adds the contest variables to the VM's inventory; returns its host name and a
     second inventory with an extra, unreachable machine."""
@@ -240,15 +259,19 @@ def test_release(vm, log, allowed_port, blocked_port):
          contains=["already collected, archive kept on 1"])
     good = archive.read_bytes()
     manifest_path = collected / "day0" / f"{host}.manifest.json"
-    for damage in ("truncated", "no manifest"):
+    for damage in ("truncated", "no manifest", "edited"):
         if damage == "truncated":
             archive.write_bytes(good[:len(good) // 2])
-        else:
+        elif damage == "no manifest":
             manifest_path.unlink()
+        else:
+            edit_member(archive, manifest_path, "contest/a/a.cpp", b"edited\n")
         step(f"collect {damage}", "collect-files", *day0, *contest, "-e", f"dest_dir={collected}/day0",
              contains=["collected 1 of 1", "not matching its manifest, collected again, on 1"])
         with tarfile.open(archive) as tar:
             expect({member.name for member in tar} == CONTEST_MEMBERS, f"collect {damage}: wrong members")
+            source = tar.extractfile("contest/a/a.cpp").read()
+        expect(source == b"int main() {}\n", f"collect {damage}: a.cpp reads {source!r}")
         expect(manifest_path.exists(), f"collect {damage}: no manifest")
     step("collect overwrite", "collect-files", *day0, *contest, "-e", f"dest_dir={collected}/day0",
          "-e", "overwrite=true", contains=["collected 1 of 1"])

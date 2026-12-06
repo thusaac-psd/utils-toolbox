@@ -218,8 +218,8 @@ run and the machines that failed. An archive from an earlier run is kept, so a
 rerun only fills the gaps; pass `-e overwrite=true` to replace it. An archive
 gets its name only once the controller has read it to the end, so an
 interrupted copy never passes for a complete one. A rerun reads every earlier
-archive to the end again and keeps it only if its SHA-256 matches its
-manifest; one that is damaged or has no manifest is collected again, which
+archive to the end again and keeps it only if its SHA-256 and every member
+match its manifest; one that is damaged or has no manifest is collected again, which
 the summary reports, and stays as it is if that fails. Rerun before
 `remove-user.yml`, which leaves nothing to collect again.
 

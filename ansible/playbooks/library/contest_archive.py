@@ -13,8 +13,9 @@ description:
     then renames I(archive) to I(finalize_as). An interrupted fetch thus
     never leaves an archive under its final name.
   - With I(compare_with), checks instead that the archive is the one a
-    manifest written by an earlier run describes, and returns I(matches)
-    rather than failing when it cannot be read or does not match.
+    manifest written by an earlier run describes, its SHA-256 and every
+    member as listed, and returns I(matches) rather than failing when it
+    cannot be read or does not match.
   - Run it on the controller, with delegate_to localhost.
 options:
   archive:
@@ -49,7 +50,7 @@ unsafe_names:
   description: Up to 20 members whose name is absolute or has a .. component, or whose hard link target does.
   type: list
 matches:
-  description: With I(compare_with), whether the archive reads to the end and has the SHA-256 the manifest gives.
+  description: With I(compare_with), whether the archive reads to the end and has the SHA-256 and members the manifest gives.
   type: bool
 mismatch:
   description: With I(compare_with), why the archive does not match, or an empty string.
@@ -128,19 +129,26 @@ def compare(path, manifest_path):
     try:
         with open(manifest_path) as stream:
             manifest = json.load(stream)
-        expected = manifest["archive_sha256"]
+        expected, listed = manifest["archive_sha256"], manifest["members"]
     except FileNotFoundError:
         return "its manifest %s is missing" % manifest_path
     except (OSError, ValueError, KeyError, TypeError) as error:
         return "its manifest %s cannot be read: %s" % (manifest_path, error)
     try:
-        read_archive(path)
+        entries, _, _ = read_archive(path)
         with open(path, "rb") as stream:
             actual = sha256_of(stream)
     except (OSError, tarfile.TarError, EOFError) as error:
         return "it cannot be read: %s" % error
     if actual != expected:
         return "its SHA-256 is %s, not %s as its manifest says" % (actual, expected)
+    # Each member's type, size, mode, times and SHA-256 must match too, so an
+    # edited archive does not pass for collected by fixing the one hash.
+    if entries != listed:
+        by_path = {entry.get("path"): entry for entry in (listed if isinstance(listed, list) else [])
+                   if isinstance(entry, dict)}
+        changed = [entry["path"] for entry in entries if by_path.get(entry["path"]) != entry]
+        return "%s differs from its manifest" % (changed[0] if changed else "the list of members")
     return ""
 
 
