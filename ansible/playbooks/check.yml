@@ -114,7 +114,7 @@
       ansible.builtin.debug:
         msg: >-
           {{ ansible_play_hosts_all | contest_check_summary(
-               ansible_play_hosts_all | map('extract', hostvars) | map(attribute='check_problems', default=none) | list,
+               ansible_play_hosts_all | contest_hostvar(hostvars, 'check_problems'),
                ansible_play_hosts_all | difference(ansible_play_hosts)) }}
       run_once: true
 

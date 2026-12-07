@@ -161,7 +161,7 @@
       ansible.builtin.debug:
         msg: >-
           {{ ansible_play_hosts_all | contest_access_summary(
-               ansible_play_hosts_all | map('extract', hostvars) | map(attribute='account_states', default=none) | list,
+               ansible_play_hosts_all | contest_hostvar(hostvars, 'account_states'),
                contest_account_names,
                ansible_play_hosts_all | difference(ansible_play_hosts)) }}
       run_once: true

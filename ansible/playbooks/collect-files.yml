@@ -139,7 +139,7 @@
       ansible.builtin.debug:
         msg: >-
           {{ ansible_play_hosts_all | contest_collect_summary(
-               ansible_play_hosts_all | map('extract', hostvars) | map(attribute='collect_result', default=none) | list,
+               ansible_play_hosts_all | contest_hostvar(hostvars, 'collect_result'),
                collect_dest,
                ansible_play_hosts_all | difference(ansible_play_hosts)) }}
       run_once: true

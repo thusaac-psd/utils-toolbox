@@ -130,7 +130,7 @@
       ansible.builtin.debug:
         msg: >-
           {{ ansible_play_hosts_all | contest_wipe_summary(
-               ansible_play_hosts_all | map('extract', hostvars) | map(attribute='wipe_result', default=none) | list,
+               ansible_play_hosts_all | contest_hostvar(hostvars, 'wipe_result'),
                user_to_remove,
                ansible_play_hosts_all | difference(ansible_play_hosts)) }}
       run_once: true
