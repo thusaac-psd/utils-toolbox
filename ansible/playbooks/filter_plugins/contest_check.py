@@ -7,8 +7,8 @@ expect describes what the contest needs there, as check.yml builds it.
 import re
 from ipaddress import ip_network
 
-CHECKS = ("accounts", "firewall", "dns", "network", "https", "usb", "bluetooth", "time", "disk",
-          "reboot")
+CHECKS = ("accounts", "firewall", "dns", "network", "https", "firefox", "usb", "bluetooth", "time",
+          "disk", "reboot")
 PHASES = ("setup", "before", "during", "after")
 PASSWORD_LABELS = {"L": "locked", "P": "unlocked", "NP": "without a password"}
 DENYING_POLICIES = ("deny", "reject")
@@ -163,6 +163,10 @@ def _https(facts, expect):
     return [f"{name}: {facts['tls'][name]}" for name in expect["tls_names"] if facts["tls"].get(name)]
 
 
+def _firefox(facts, expect):
+    return [f"{expect['firefox_url']}: {facts['firefox']}"] if facts.get("firefox") else []
+
+
 def _usb(facts, expect):
     problems = [] if facts["usb"]["blocked"] else ["the block from disable-usb-storage.yml is missing"]
     if facts["usb"]["loaded"]:
@@ -219,6 +223,7 @@ def _applicable(expect):
     applies = {
         "dns": bool(expect["dns_records"]),
         "https": bool(expect["tls_names"]),
+        "firefox": bool(expect.get("firefox_url")),
         "time": bool(expect["ntp_server"]),
         "reboot": bool(expect["contest_start"]),
     }
@@ -237,8 +242,8 @@ def contest_check_problems(facts, expect, owned_files=None):
         name: by_uid[str(uid)]["remaining_count"] for name, uid in expect["uids"].items()
         if str(uid) in by_uid})
     checks = {"accounts": _accounts, "firewall": _firewall, "dns": _dns, "network": _network,
-              "https": _https, "usb": _usb, "bluetooth": _bluetooth, "time": _time, "disk": _disk,
-              "reboot": _reboot}
+              "https": _https, "firefox": _firefox, "usb": _usb, "bluetooth": _bluetooth, "time": _time,
+              "disk": _disk, "reboot": _reboot}
     return {check: checks[check](facts, expect) for check in _applicable(expect)}
 
 

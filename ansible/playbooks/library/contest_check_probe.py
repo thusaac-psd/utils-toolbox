@@ -11,7 +11,20 @@ description:
     compares them with what the contest needs. Changes nothing.
   - Network probes run in parallel, each with a timeout of I(timeout)
     seconds.
+  - With I(firefox_url), also opens that page in a headless Firefox, run as
+    nobody with a new profile in a temporary directory that is removed
+    afterwards. The system-wide Firefox policies apply to it, as to the
+    contestants' Firefox, so it accepts a certificate exactly when theirs
+    does.
 options:
+  firefox_url:
+    description: A page to open in a headless Firefox through its remote control protocol.
+    type: str
+    default: ""
+  firefox_timeout:
+    description: Seconds Firefox may take to start and open I(firefox_url).
+    type: float
+    default: 40
   accounts:
     description: Names of the contest accounts.
     type: list
@@ -64,15 +77,20 @@ options:
 """
 
 import grp
+import json
 import os
 import pwd
 import re
+import shutil
+import signal
 import socket
 import ssl
 import struct
 import subprocess
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import unquote
 
 from ansible.module_utils.basic import AnsibleModule
 
@@ -182,6 +200,145 @@ def tls_handshake(name, timeout):
         return str(error) or type(error).__name__
 
 
+FIREFOX_PREFS = {
+    # Open the page straight away, without first-run tabs, prompts or reports.
+    "browser.shell.checkDefaultBrowser": False,
+    "browser.startup.homepage_override.mstone": "ignore",
+    "browser.startup.page": 0,
+    "datareporting.policy.dataSubmissionEnabled": False,
+    "toolkit.telemetry.reportingpolicy.firstRun": False,
+    "app.update.auto": False,
+    "browser.aboutwelcome.enabled": False,
+}
+FIREFOX_ERROR_CODE = re.compile(r"\b((?:MOZILLA_PKIX_ERROR|SEC_ERROR|SSL_ERROR)_[A-Z_]+)")
+
+
+class Marionette:
+    """The least of Firefox's Marionette protocol: length-prefixed JSON."""
+
+    def __init__(self, port, deadline):
+        while True:
+            try:
+                self.sock = socket.create_connection(("127.0.0.1", port), timeout=2)
+                break
+            except OSError:
+                if time.monotonic() > deadline:
+                    raise OSError("Firefox did not open its remote control port in time")
+                time.sleep(0.3)
+        self.deadline, self.buffer, self.serial = deadline, b"", 0
+        self.read()  # the server's greeting
+
+    def receive(self):
+        self.sock.settimeout(max(0.5, self.deadline - time.monotonic()))
+        chunk = self.sock.recv(65536)
+        if not chunk:
+            raise OSError("Firefox closed its remote control connection")
+        self.buffer += chunk
+
+    def read(self):
+        while b":" not in self.buffer:
+            self.receive()
+        length, _, self.buffer = self.buffer.partition(b":")
+        while len(self.buffer) < int(length):
+            self.receive()
+        message, self.buffer = self.buffer[:int(length)], self.buffer[int(length):]
+        return json.loads(message)
+
+    def call(self, command, params):
+        """Run command; return (error, result), one of them None."""
+        self.serial += 1
+        data = json.dumps([0, self.serial, command, params]).encode()
+        self.sock.sendall(str(len(data)).encode() + b":" + data)
+        while True:
+            message = self.read()
+            if message[0] == 1 and message[1] == self.serial:
+                return message[2], message[3]
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def firefox_error_code(marionette):
+    """Read the error code on Firefox's certificate error page.
+
+    The page shows it only in its Advanced panel, which this opens.
+    """
+    try:
+        marionette.call("WebDriver:ExecuteScript", {
+            "script": "var b = document.getElementById('advancedButton'); if (b) b.click(); return true;",
+            "args": []})
+        for _ in range(10):
+            time.sleep(0.2)
+            _, result = marionette.call("WebDriver:ExecuteScript", {
+                "script": "var e = document.getElementById('errorCode');"
+                          " return e ? (e.getAttribute('title') || '') + ' ' + e.textContent : '';",
+                "args": []})
+            found = FIREFOX_ERROR_CODE.search(str((result or {}).get("value", "")))
+            if found:
+                return found.group(1)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def firefox_visit(url, timeout):
+    """Open url in a headless Firefox as nobody; None if it loads, else why not."""
+    if not shutil.which("firefox"):
+        return "firefox is not installed"
+    nobody = pwd.getpwnam("nobody")
+    home = tempfile.mkdtemp(prefix="contest-firefox-")
+    profile = os.path.join(home, "profile")
+    os.mkdir(profile)
+    port = free_port()
+    with open(os.path.join(profile, "user.js"), "w") as prefs:
+        for name, value in dict(FIREFOX_PREFS, **{"marionette.port": port}).items():
+            prefs.write("user_pref(%s, %s);\n" % (json.dumps(name), json.dumps(value)))
+    for path in (home, profile, os.path.join(profile, "user.js")):
+        os.chown(path, nobody.pw_uid, nobody.pw_gid)
+
+    deadline = time.monotonic() + timeout
+    process = subprocess.Popen(
+        ["setpriv", "--reuid=%d" % nobody.pw_uid, "--regid=%d" % nobody.pw_gid, "--clear-groups", "--",
+         "firefox", "--headless", "--marionette", "--no-remote", "--profile", profile],
+        env={"HOME": home, "TMPDIR": home, "PATH": "/usr/bin:/bin", "MOZ_HEADLESS": "1"},
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True, cwd=home)
+    marionette = None
+    try:
+        marionette = Marionette(port, deadline)
+        error, _ = marionette.call("WebDriver:NewSession", {})
+        if error:
+            return "Firefox refused a remote session: %s" % error.get("message", error)
+        marionette.call("WebDriver:SetTimeouts", {"pageLoad": int(max(1, deadline - time.monotonic()) * 1000)})
+        error, _ = marionette.call("WebDriver:Navigate", {"url": url})
+        if not error:
+            return None
+        message = unquote(str(error.get("message", "")))
+        if error.get("error") == "insecure certificate":
+            found = FIREFOX_ERROR_CODE.search(message)
+            code = found.group(1) if found else firefox_error_code(marionette)
+            return "Firefox does not accept the certificate" + (": " + code if code else "")
+        page = re.search(r"about:neterror\?e=(\w+)", message)
+        return "Firefox cannot open it: " + (page.group(1) if page else error.get("error", message))
+    except (OSError, ValueError) as error:
+        return str(error) or type(error).__name__
+    finally:
+        if marionette:
+            try:
+                marionette.call("Marionette:Quit", {"flags": ["eForceQuit"]})
+            except (OSError, ValueError):
+                pass
+        try:
+            process.wait(5)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+        shutil.rmtree(home, ignore_errors=True)
+
+
 def ntp_stamp(seconds):
     return struct.pack("!II", int(seconds) + NTP_EPOCH, int(seconds % 1 * 2 ** 32))
 
@@ -252,6 +409,8 @@ def main():
             space_paths=dict(type="list", elements="str", default=[]),
             usb_conf=dict(type="str", default="/etc/modprobe.d/contest-usb-storage.conf"),
             timeout=dict(type="float", default=3),
+            firefox_url=dict(type="str", default=""),
+            firefox_timeout=dict(type="float", default=40),
         ),
         supports_check_mode=True,
     )
@@ -292,6 +451,10 @@ def main():
         facts["tcp"] = {target: future.result() for target, future in tcp.items()}
         facts["tls"] = {name: future.result() for name, future in tls.items()}
         facts["time"] = clock.result() if clock else None
+
+    # After the other probes, so that Firefox's start does not eat into their timeouts.
+    facts["firefox"] = (firefox_visit(params["firefox_url"], params["firefox_timeout"])
+                        if params["firefox_url"] else None)
 
     module.exit_json(changed=False, facts=facts)
 

@@ -12,8 +12,8 @@
 #   -e skip=time,https                leave checks out, e.g. before their setup has run
 #   -e "contest_start='2026-12-08 08:00'"  also fail machines booted since then
 #
-# The checks: accounts, firewall, dns, network, https, usb, bluetooth, time,
-# disk and reboot. See README.md for what each one looks at.
+# The checks: accounts, firewall, dns, network, https, firefox, usb, bluetooth,
+# time, disk and reboot. See README.md for what each one looks at.
 - name: Check the contest servers
   hosts: dns_servers:ntp_servers
   gather_facts: false
@@ -57,6 +57,7 @@
       tls_names: >-
         {{ groups['https_servers'] | default([]) | map('extract', hostvars)
            | map(attribute='tls_server_names', default=[]) | flatten | unique | list }}
+      firefox_url: "{{ check_firefox_url | default('') }}"
       ntp_server: "{{ contest_ntp_server | default('') }}"
       max_offset: "{{ check_max_time_offset | default(1.0) }}"
       min_free_mb: "{{ check_min_free_mb | default(1024) }}"
@@ -81,6 +82,7 @@
         dns_names: "{{ check_expect.dns_records | map(attribute='name') | unique | list }}"
         tcp_targets: "{{ check_expect | contest_check_targets if 'network' not in check_skip else [] }}"
         tls_names: "{{ check_expect.tls_names if 'https' not in check_skip else [] }}"
+        firefox_url: "{{ check_expect.firefox_url if 'firefox' not in check_skip else '' }}"
         time: "{{ check_expect.ntp_server | length > 0 and 'time' not in check_skip }}"
         ntp_server: "{{ check_expect.ntp_server }}"
         space_paths: "{{ check_free_space_paths | default(['/home', '/tmp']) }}"

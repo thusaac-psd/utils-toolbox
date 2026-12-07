@@ -102,8 +102,8 @@ ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/enabl
 - `contest_timezone`: optional time zone that `sync-time.yml` sets on every
   machine it touches, e.g. `Asia/Shanghai`.
 - `check_blocked_targets`, `check_free_space_paths`, `check_min_free_mb`,
-  `check_max_time_offset`: optional settings of `check.yml`; see
-  [Checks](#checks).
+  `check_max_time_offset`, `check_firefox_url`: optional settings of
+  `check.yml`; see [Checks](#checks).
 
 The contest variables live in `group_vars/all.yml`. Copy that file from
 `inventories/example` into a site inventory created before it existed.
@@ -358,6 +358,7 @@ then fails every machine with a problem, so the run exits non-zero.
 | `dns` | A name in `contest_dns_records` does not resolve to exactly its addresses. |
 | `network` | A TCP destination in `ufw_outbound_rules` cannot be reached, or a destination in `check_blocked_targets` (default `1.1.1.1:443` and `223.5.5.5:443`) or SSH on the next contestant machine in the inventory can. |
 | `https` | A TLS connection to a `tls_server_names` name fails, e.g. because the contest CA is not trusted. |
+| `firefox` | Only with `check_firefox_url` set, e.g. `https://cms.ac/`: a headless Firefox cannot open that page, or does not accept its certificate. The line gives Firefox's error code, such as `MOZILLA_PKIX_ERROR_CA_CERT_USED_AS_END_ENTITY` for a CA certificate that the server uses as its own. Firefox runs as `nobody` with a fresh profile, removed afterwards, under the system-wide Firefox policies, so it trusts what the contestants' Firefox trusts. It takes about 7 seconds and a few hundred MB per machine. |
 | `usb` | The block of `disable-usb-storage.yml` is missing, or `usb_storage` or `uas` is loaded. |
 | `bluetooth` | `bluetooth.service` exists and is not masked. |
 | `time` | The clock is not synchronized or follows another server than `contest_ntp_server`; or `contest_ntp_server`, asked for the time from the machine, does not answer within 3 seconds, answers that it is not synchronized itself, or gives a time more than `check_max_time_offset` seconds (default 1) away from the clock. The kernel goes on counting a clock as synchronized for hours after the last answer, so only the direct question shows a time server that has stopped answering. |
@@ -370,8 +371,8 @@ finds per machine; rerunning `remove-user.yml` removes them. One search covers
 all the removed accounts, so it reads the whole disk once, half of what
 `remove-user.yml` reads; the other phases check only for processes.
 
-`dns`, `https`, `time` and `reboot` are left out when there is nothing to
-check. Leave out others with `-e skip=firewall,time`, e.g. during the setup
+`dns`, `https`, `firefox`, `time` and `reboot` are left out when there is
+nothing to check. Leave out others with `-e skip=firewall,time`, e.g. during the setup
 before `enable-ufw.yml` has run. The play before it checks that dnsmasq runs
 on `dns_servers` and chrony on `ntp_servers`. Network probes time out after 3
 seconds, so a run takes a few seconds per batch of `-f` machines, plus the
