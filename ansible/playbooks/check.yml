@@ -10,6 +10,7 @@
 #   -e phase=after -e account=day1    after remove-user.yml: day1 removed too, and
 #                                     no file left with a removed account's UID
 #   -e skip=time,https                leave checks out, e.g. before their setup has run
+#   -e check_firefox_during=true      also run the firefox check, left out by default, with phase=during
 #   -e "contest_start='2026-12-08 08:00'"  also fail machines booted since then
 #
 # The checks: accounts, firewall, dns, network, https, firefox, usb, bluetooth,
@@ -57,7 +58,11 @@
       tls_names: >-
         {{ groups['https_servers'] | default([]) | map('extract', hostvars)
            | map(attribute='tls_server_names', default=[]) | flatten | unique | list }}
-      firefox_url: "{{ check_firefox_url | default('') }}"
+      # Left out during a contest, so as not to start a browser on every
+      # contestant's machine, unless -e check_firefox_during=true.
+      firefox_url: >-
+        {{ '' if check_phase == 'during' and not check_firefox_during | default(false) | bool
+           else check_firefox_url | default('') }}
       ntp_server: "{{ contest_ntp_server | default('') }}"
       max_offset: "{{ check_max_time_offset | default(1.0) }}"
       min_free_mb: "{{ check_min_free_mb | default(1024) }}"
