@@ -45,7 +45,7 @@ Copy `inventories/example` to `inventories/site`, then set up:
 | 2 | `create-accounts.yml` | Creates day0–day3 in one go, all locked; prompts for the initial password |
 | 3 | `install-vscode-extensions.yml -e target_user=day0` | Optional. If you run it, run it once each for day0–day3; it is the only step that needs Internet access, so it must come before the firewall |
 | 4 | `setup-hosts-file.yml` | Writes `contest_dns_records` into `/etc/hosts`. Use either this or `setup-local-dns.yml`, not both |
-| 5 | `send-file.yml`, `run-command.yml` | Make the contestant machines trust the CA of the `cms.ac` certificate. Sign the certificate by hand with openssl first; see [Certificate for `cms.ac`](#certificate-for-cmsac) |
+| 5 | `trust-ca.yml -f 50 -e ca_file=pki/cms.ac/ca.crt -e ca_name=cms-ac-ca` | Make the contestant machines trust the CA of the `cms.ac` certificate. Sign the certificate by hand with openssl first; see [Certificate for `cms.ac`](#certificate-for-cmsac) |
 | 6 | `sync-time.yml` | Set the time server's clock right before running it |
 | 7 | `disable-usb-storage.yml`, `disable-bluetooth.yml` | The first rebuilds the initramfs, about a minute per machine |
 | 8 | `enable-ufw.yml` | Run it last. It does one machine first and stops everything if that one fails, then the rest in parallel; run it only on reachable machines (see below) |
@@ -183,8 +183,8 @@ private key of the `cms.ac` CA.
 - **Certificate for `cms.ac` (signed by hand)**: sign it with openssl if there
   is none yet, or use the one you have; see
   [Certificate for `cms.ac`](#certificate-for-cmsac). Either way,
-  `send-file.yml` and `run-command.yml` make the contestant machines trust the
-  CA, and installing it on the web servers has no playbook and is done by hand.
+  `trust-ca.yml` makes the contestant machines trust the CA, and installing
+  it on the web servers has no playbook and is done by hand.
 - **Phone cables and hotspots**: `disable-usb-storage.yml` doesn't block MTP,
   iPhones or USB tethering, and the firewall rules aren't tied to a network
   interface, so they don't stop a phone hotspot either. For now the only
@@ -245,33 +245,28 @@ From here on both cases are the same:
 
    Reload with `systemctl reload nginx` once `nginx -t` passes.
 2. **Make the contestant machines trust the CA**: the system trust store
-   covers curl and `check.yml`, but Firefox and Chrome don't read it, so each
-   needs its own copy. First write the two browser policy files on the
-   controller:
+   covers curl and `check.yml`, but Firefox doesn't read it and learns of the
+   CA from its system-wide policies. `trust-ca.yml` sets up both, keeps any
+   other Firefox policies and checks every machine afterwards:
 
    ```sh
-   printf '{"policies": {"Certificates": {"Install": ["/etc/firefox/policies/cms-ac-ca.crt"]}}}\n' > pki/cms.ac/firefox-policies.json
+   ansible-playbook -i inventories/site/hosts.yml playbooks/trust-ca.yml -f 50 -e ca_file=pki/cms.ac/ca.crt -e ca_name=cms-ac-ca
+   ```
+
+   To replace the CA, run it again with the new `ca_file` and the same
+   `ca_name`; rerun it too for machines it missed or left half done. Browsers
+   that are already open must be restarted to pick the CA up. It does not set
+   up Chrome; if the image has Chrome, send it the policy by hand:
+
+   ```sh
    printf '{"CACertificatesWithConstraints": [{"certificate": "%s", "constraints": {"permitted_dns_names": ["cms.ac"]}}]}\n' "$(openssl x509 -in pki/cms.ac/ca.crt -outform DER | base64 | tr -d '\n')" > pki/cms.ac/chrome-policy.json
-   ```
-
-   Then send everything to the contestant machines and update the system
-   trust store last:
-
-   ```sh
-   ansible-playbook -i inventories/site/hosts.yml playbooks/run-command.yml -e "command_to_run='mkdir -p /etc/firefox/policies /etc/opt/chrome/policies/managed'"
-   ansible-playbook -i inventories/site/hosts.yml playbooks/send-file.yml -e "src_file=$PWD/pki/cms.ac/ca.crt" -e dest_file=/usr/local/share/ca-certificates/cms-ac-ca.crt -e dest_mode=0644
-   ansible-playbook -i inventories/site/hosts.yml playbooks/send-file.yml -e "src_file=$PWD/pki/cms.ac/ca.crt" -e dest_file=/etc/firefox/policies/cms-ac-ca.crt -e dest_mode=0644
-   ansible-playbook -i inventories/site/hosts.yml playbooks/send-file.yml -e "src_file=$PWD/pki/cms.ac/firefox-policies.json" -e dest_file=/etc/firefox/policies/policies.json -e dest_mode=0644
+   ansible-playbook -i inventories/site/hosts.yml playbooks/run-command.yml -e "command_to_run='mkdir -p /etc/opt/chrome/policies/managed'"
    ansible-playbook -i inventories/site/hosts.yml playbooks/send-file.yml -e "src_file=$PWD/pki/cms.ac/chrome-policy.json" -e dest_file=/etc/opt/chrome/policies/managed/cms-ac-ca.json -e dest_mode=0644
-   ansible-playbook -i inventories/site/hosts.yml playbooks/run-command.yml -e command_to_run=update-ca-certificates
    ```
-
-   This replaces `policies.json` whole; if the image already has Firefox
-   policies, merge `Certificates` into them before sending. Browsers that are
-   already open must be restarted to pick the CA up.
-3. **Check**: put these web servers in `https_servers` in the inventory with
-   `tls_server_names: [cms.ac]`, and the `https` check of `check.yml` in step 9
-   of the overall setup connects to `https://cms.ac` from every contestant
-   machine through the system trust store. `check.yml` only reads that
-   variable and never logs in to the web servers. Open the site in a real
-   browser on day 0 as well.
+3. **Check**: set `check_firefox_url: https://cms.ac/` in the inventory, and
+   the `firefox` check of `check.yml` in step 9 of the overall setup, as well
+   as `trust-ca.yml` itself, opens that page in a headless Firefox on every
+   contestant machine, which must accept its certificate. Putting these web
+   servers in `https_servers` with `tls_server_names: [cms.ac]` adds the
+   `https` check, through the system trust store; `check.yml` only reads that
+   variable and never logs in to the web servers.

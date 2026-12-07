@@ -27,6 +27,7 @@ and web servers that need a certificate in `https_servers`. Use `--limit seat-01
 | `setup-local-dns.yml` | Serve `contest_dns_records` from dnsmasq on `dns_servers` and resolve them on contestants and judgehosts. See [Contest DNS and HTTPS](#contest-dns-and-https). |
 | `setup-hosts-file.yml` | Write `contest_dns_records` into `/etc/hosts` on contestants and judgehosts instead of running a DNS server. See [Contest DNS and HTTPS](#contest-dns-and-https). |
 | `setup-ca.yml` | Create the contest CA, install certificates on `https_servers` and trust the CA on contestants and judgehosts. See [Contest DNS and HTTPS](#contest-dns-and-https). |
+| `trust-ca.yml` | Trust a CA certificate made elsewhere, in the system trust store and in Firefox. See [Trusting a CA made elsewhere](#trusting-a-ca-made-elsewhere). |
 | `sync-time.yml` | Serve time from `ntp_servers` and keep the contestant machines' clocks in step with it. See [Time](#time). |
 | `disable-bluetooth.yml` | Stop and mask Bluetooth. |
 | `disable-usb-storage.yml` | Stop USB drives, card readers and external disks from working; keyboards and mice are unaffected. See [USB storage](#usb-storage). |
@@ -317,6 +318,31 @@ The CA carries a name constraint that limits it to `contest_domain`, so even
 its key cannot vouch for any other site. Keep `pki/` private all the same, and
 back it up: without it, the next certificate needs a new CA on every machine.
 Firefox keeps an installed CA in each profile even after the policy is removed.
+
+### Trusting a CA made elsewhere
+
+When the web server's certificate comes from a CA made by hand or by someone
+else, as for `cms.ac` in the runbooks, `trust-ca.yml` makes the machines trust
+that CA:
+
+```sh
+ansible-playbook -i inventories/site/hosts.yml playbooks/trust-ca.yml -f 50 -e ca_file=pki/cms.ac/ca.crt -e ca_name=cms-ac-ca
+```
+
+`ca_file` is the CA certificate on the controller, taken from the directory
+you run `ansible-playbook` in when relative; the playbook refuses a file that
+is not a single CA certificate or that holds a private key. `ca_name`, by
+default `trusted-ca`, is the file name it gets on the machines: on contestants
+and judgehosts `/usr/local/share/ca-certificates/<ca_name>.crt`, added to the
+system trust store with `update-ca-certificates --fresh`, and on contestants
+also `/etc/firefox/policies/<ca_name>.crt`, which it adds to the `Certificates`
+policy in `/etc/firefox/policies/policies.json`, keeping the other policies
+there; an empty file counts as none. Running it again with another
+`ca_file` and the same `ca_name` replaces the CA, and a rerun repairs a machine
+that an earlier run left half done. Each machine then checks that the system
+trust store holds the CA, and, with `check_firefox_url` set, opens that page
+in a headless Firefox, which must accept its certificate. Browsers that are
+already open must be restarted to pick the CA up. Chrome is not configured.
 
 ## Time
 

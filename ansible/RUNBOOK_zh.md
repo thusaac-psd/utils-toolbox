@@ -35,7 +35,7 @@
 | 2 | `create-accounts.yml` | 一次建好 day0–day3，全部锁定；会提示输入初始密码 |
 | 3 | `install-vscode-extensions.yml -e target_user=day0` | 可选。要跑的话 day0–day3 各跑一次；这是唯一要外网的一步，必须在开防火墙前 |
 | 4 | `setup-hosts-file.yml` | 把 `contest_dns_records` 写进 `/etc/hosts`。和 `setup-local-dns.yml` 二选一 |
-| 5 | `send-file.yml`、`run-command.yml` | 让选手机信任 `cms.ac` 证书的 CA。证书先用 openssl 手动签发，见[`cms.ac` 的证书](#cmsac-的证书) |
+| 5 | `trust-ca.yml -f 50 -e ca_file=pki/cms.ac/ca.crt -e ca_name=cms-ac-ca` | 让选手机信任 `cms.ac` 证书的 CA。证书先用 openssl 手动签发，见[`cms.ac` 的证书](#cmsac-的证书) |
 | 6 | `sync-time.yml` | 先把时间服务器的时钟对准再跑 |
 | 7 | `disable-usb-storage.yml`、`disable-bluetooth.yml` | 前者要重建 initramfs，每台约一分钟 |
 | 8 | `enable-ufw.yml` | 最后开。先单独开一台，这台失败就整体停下；之后其余机器并行。只对连得上的机器跑（见下） |
@@ -149,8 +149,8 @@ Day 3 的结束流程跑完后，`check.yml -f 50 -e phase=after -e account=day3
 ## 还没有 playbook 覆盖的
 
 - **`cms.ac` 的证书（手动签发）**：还没有证书时用 openssl 签发，已有证书时直接用，步骤见
-  [`cms.ac` 的证书](#cmsac-的证书)。之后两种情况一样：让选手机信任 CA 用 `send-file.yml` 和
-  `run-command.yml`；装到 web server 没有 playbook，要手动做。
+  [`cms.ac` 的证书](#cmsac-的证书)。之后两种情况一样：让选手机信任 CA 用 `trust-ca.yml`；
+  装到 web server 没有 playbook，要手动做。
 - **手机数据线和热点**：`disable-usb-storage.yml` 挡不住 MTP、iPhone 和 USB 网络共享；
   防火墙规则也没有限定网卡，挡不住连手机热点。目前只能靠收手机和监考。
 
@@ -199,28 +199,22 @@ CA 带名字约束，选手机信任它也只会信任 `cms.ac`，`ca.key` 泄�
    ```
 
    `nginx -t` 通过后 `systemctl reload nginx`。
-2. **让选手机信任 CA**：系统信任库管 curl 和 `check.yml`，Firefox 和 Chrome 不读它，要
-   各装一份。先在控制机上生成两个浏览器的策略文件：
+2. **让选手机信任 CA**：系统信任库管 curl 和 `check.yml`；Firefox 不读它，要通过 Firefox
+   的系统策略另装一份。`trust-ca.yml` 两处都装，保留 Firefox 已有的其他策略，装完逐台核对：
 
    ```sh
-   printf '{"policies": {"Certificates": {"Install": ["/etc/firefox/policies/cms-ac-ca.crt"]}}}\n' > pki/cms.ac/firefox-policies.json
+   ansible-playbook -i inventories/site/hosts.yml playbooks/trust-ca.yml -f 50 -e ca_file=pki/cms.ac/ca.crt -e ca_name=cms-ac-ca
+   ```
+
+   换 CA 时，用新的 `ca_file` 和同一个 `ca_name` 再跑一次；漏掉或中途断掉的机器也是重跑即可。
+   已经打开的浏览器要重启才生效。它不管 Chrome；镜像里有 Chrome 的话，手动发策略：
+
+   ```sh
    printf '{"CACertificatesWithConstraints": [{"certificate": "%s", "constraints": {"permitted_dns_names": ["cms.ac"]}}]}\n' "$(openssl x509 -in pki/cms.ac/ca.crt -outform DER | base64 | tr -d '\n')" > pki/cms.ac/chrome-policy.json
-   ```
-
-   再分发到选手机，最后更新系统信任库：
-
-   ```sh
-   ansible-playbook -i inventories/site/hosts.yml playbooks/run-command.yml -e "command_to_run='mkdir -p /etc/firefox/policies /etc/opt/chrome/policies/managed'"
-   ansible-playbook -i inventories/site/hosts.yml playbooks/send-file.yml -e "src_file=$PWD/pki/cms.ac/ca.crt" -e dest_file=/usr/local/share/ca-certificates/cms-ac-ca.crt -e dest_mode=0644
-   ansible-playbook -i inventories/site/hosts.yml playbooks/send-file.yml -e "src_file=$PWD/pki/cms.ac/ca.crt" -e dest_file=/etc/firefox/policies/cms-ac-ca.crt -e dest_mode=0644
-   ansible-playbook -i inventories/site/hosts.yml playbooks/send-file.yml -e "src_file=$PWD/pki/cms.ac/firefox-policies.json" -e dest_file=/etc/firefox/policies/policies.json -e dest_mode=0644
+   ansible-playbook -i inventories/site/hosts.yml playbooks/run-command.yml -e "command_to_run='mkdir -p /etc/opt/chrome/policies/managed'"
    ansible-playbook -i inventories/site/hosts.yml playbooks/send-file.yml -e "src_file=$PWD/pki/cms.ac/chrome-policy.json" -e dest_file=/etc/opt/chrome/policies/managed/cms-ac-ca.json -e dest_mode=0644
-   ansible-playbook -i inventories/site/hosts.yml playbooks/run-command.yml -e command_to_run=update-ca-certificates
    ```
-
-   `policies.json` 会被整个覆盖；镜像里已经有 Firefox 策略的话，先把 `Certificates`
-   合并进去再发。已经打开的浏览器要重启才生效。
-3. **验证**：在 inventory 里把这些 web server 放进 `https_servers` 并设
-   `tls_server_names: [cms.ac]`，整体 setup 第 9 步 `check.yml` 的 `https` 检查就会从每台
-   选手机用系统信任库连 `https://cms.ac`；`check.yml` 只读这个变量，不登录 web server。浏览器在 Day 0
-   实际打开确认。
+3. **验证**：在 inventory 里设 `check_firefox_url: https://cms.ac/`，整体 setup 第 9 步
+   `check.yml` 的 `firefox` 检查和 `trust-ca.yml` 自己都会在每台选手机上用无头 Firefox 打开它，
+   证书必须被接受。再把这些 web server 放进 `https_servers` 并设 `tls_server_names: [cms.ac]`，
+   还会多一项用系统信任库连接的 `https` 检查；`check.yml` 只读这个变量，不登录 web server。
