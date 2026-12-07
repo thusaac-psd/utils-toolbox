@@ -23,7 +23,7 @@
   `ufw_outbound_rules`、`contest_dns_records`（`cms.ac` 指向 CMS 的入口地址）、
   `contest_ntp_server`。
 - **防火墙白名单一次写全**：每台 web server 的 443、时间服务器的 UDP 123，备用的 web
-  server 也写上。`enable-ufw.yml` 一台一台地跑，赛中再补规则很慢。
+  server 也写上。赛中补规则要重跑 `enable-ufw.yml`，会重置每台的防火墙。
 - **镜像里要有的包**：选手机上的 `ufw` 和 `systemd-timesyncd`，时间服务器上的 `chrony`。
   这些 playbook 用 apt 安装缺的包，内网没有 apt 源时会停在安装这一步。
 
@@ -38,13 +38,13 @@
 | 5 | `send-file.yml`、`run-command.yml` | 让选手机信任 `cms.ac` 证书的 CA。证书先用 openssl 手动签发，见[`cms.ac` 的证书](#cmsac-的证书) |
 | 6 | `sync-time.yml` | 先把时间服务器的时钟对准再跑 |
 | 7 | `disable-usb-storage.yml`、`disable-bluetooth.yml` | 前者要重建 initramfs，每台约一分钟 |
-| 8 | `enable-ufw.yml` | 最后开。遇到第一台失败就整体停下，所以只对连得上的机器跑（见下） |
+| 8 | `enable-ufw.yml` | 最后开。先单独开一台，这台失败就整体停下；之后其余机器并行。只对连得上的机器跑（见下） |
 | 9 | `check.yml -f 50 -e phase=setup` | 全部通过才算 setup 完成 |
 
 第 8 步的完整命令：
 
 ```sh
-ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/enable-ufw.yml --limit 'contestants:&reachable'
+ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/enable-ufw.yml --limit 'contestants:&reachable' -f 50
 ```
 
 ## 二、每天的循环

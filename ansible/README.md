@@ -31,7 +31,7 @@ and web servers that need a certificate in `https_servers`. Use `--limit seat-01
 | `disable-bluetooth.yml` | Stop and mask Bluetooth. |
 | `disable-usb-storage.yml` | Stop USB drives, card readers and external disks from working; keyboards and mice are unaffected. See [USB storage](#usb-storage). |
 | `enable-usb-storage.yml` | Undo `disable-usb-storage.yml`, drives left plugged in included. See [USB storage](#usb-storage). |
-| `enable-ufw.yml` | Replace all UFW rules with the contest policy, one host at a time. Pings cannot go out, over IPv4 or IPv6. |
+| `enable-ufw.yml` | Replace all UFW rules with the contest policy, on one machine first and then on the rest in parallel. Pings cannot go out, over IPv4 or IPv6. |
 | `disable-ufw.yml` | Disable UFW. |
 | `check.yml` | Check, without changing anything, that every machine is as the contest needs it at a point of the day. See [Checks](#checks). |
 | `collect-files.yml` | Copy a path from every contestant machine to the controller, one archive per machine. See [Collecting files](#collecting-files). |
@@ -63,11 +63,12 @@ passwords with Python 3.13 or on macOS.
 
 ## Running on reachable machines only
 
-Playbooks continue past offline machines, except `enable-ufw.yml`, which stops
-at the first failure. Limit a run to the machines found by `discover.yml`:
+Playbooks continue past offline machines. `enable-ufw.yml` stops the whole run
+if its first machine fails, since that may mean the policy locks out SSH, so
+limit it to the machines found by `discover.yml`:
 
 ```sh
-ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/enable-ufw.yml --limit 'contestants:&reachable'
+ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/enable-ufw.yml --limit 'contestants:&reachable' -f 50
 ```
 
 ## Variables

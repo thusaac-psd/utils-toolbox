@@ -29,9 +29,9 @@ Copy `inventories/example` to `inventories/site`, then set up:
   `ufw_management_network`, `ufw_outbound_rules`, `contest_dns_records`
   (`cms.ac` points to the CMS entry address), `contest_ntp_server`.
 - **Write the whole firewall allowlist up front**: port 443 on every web server
-  and UDP 123 on the time server, spare web servers included. `enable-ufw.yml`
-  works through the machines one at a time, so adding rules during the contest
-  is slow.
+  and UDP 123 on the time server, spare web servers included. Adding a rule
+  during the contest means rerunning `enable-ufw.yml`, which resets every
+  machine's firewall.
 - **Packages the image must include**: `ufw` and `systemd-timesyncd` on the
   contestant machines, `chrony` on the time server. These playbooks install
   missing packages with apt, and stop at that step if the internal network has
@@ -48,13 +48,13 @@ Copy `inventories/example` to `inventories/site`, then set up:
 | 5 | `send-file.yml`, `run-command.yml` | Make the contestant machines trust the CA of the `cms.ac` certificate. Sign the certificate by hand with openssl first; see [Certificate for `cms.ac`](#certificate-for-cmsac) |
 | 6 | `sync-time.yml` | Set the time server's clock right before running it |
 | 7 | `disable-usb-storage.yml`, `disable-bluetooth.yml` | The first rebuilds the initramfs, about a minute per machine |
-| 8 | `enable-ufw.yml` | Run it last. It stops everything at the first machine that fails, so run it only on reachable machines (see below) |
+| 8 | `enable-ufw.yml` | Run it last. It does one machine first and stops everything if that one fails, then the rest in parallel; run it only on reachable machines (see below) |
 | 9 | `check.yml -f 50 -e phase=setup` | Setup is done only when every check passes |
 
 The full command for step 8:
 
 ```sh
-ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/enable-ufw.yml --limit 'contestants:&reachable'
+ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/enable-ufw.yml --limit 'contestants:&reachable' -f 50
 ```
 
 ## 2. The daily cycle
