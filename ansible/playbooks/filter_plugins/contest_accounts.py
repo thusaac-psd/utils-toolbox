@@ -11,12 +11,25 @@ LABELS = {UNLOCKED: "unlocked", LOCKED: "locked", NO_PASSWORD: "no password", No
 HOST_LIST_LIMIT = 20
 
 
+def _records(database):
+    """Map each name of a getent database to the list of its records.
+
+    The getent module gives a name listed more than once a list of records
+    in place of one record. With "passwd: files systemd" in nsswitch.conf,
+    Ubuntu 20.04 lists root and nobody twice, once from each source.
+    """
+    return {name: [fields] if fields and isinstance(fields[0], str) else list(fields or [])
+            for name, fields in database.items()}
+
+
 def contest_account_clashes(accounts, passwd, group):
     """List why the accounts cannot all get their fixed UID and GID.
 
     passwd and group are getent databases: name -> [password, uid, gid, ...]
-    and name -> [password, gid, members].
+    and name -> [password, gid, members], or a list of such records for a
+    name listed more than once.
     """
+    passwd, group = _records(passwd), _records(group)
     problems = []
     seen = {}
     for account in accounts:
@@ -27,16 +40,16 @@ def contest_account_clashes(accounts, passwd, group):
             problems.append(f"UID {number} is configured for both {seen[number]} and {name}")
         seen[number] = name
 
-        user = passwd.get(name)
-        if user is not None and (int(user[1]), int(user[2])) != (number, number):
-            problems.append(f"user {name} has UID {user[1]} and GID {user[2]} instead of {number}")
-        existing_group = group.get(name)
-        if existing_group is not None and int(existing_group[1]) != number:
-            problems.append(f"group {name} has GID {existing_group[1]} instead of {number}")
-        problems += [f"UID {number} belongs to user {other}"
-                     for other, fields in passwd.items() if other != name and int(fields[1]) == number]
-        problems += [f"GID {number} belongs to group {other}"
-                     for other, fields in group.items() if other != name and int(fields[1]) == number]
+        for uid, gid in sorted({(int(user[1]), int(user[2])) for user in passwd.get(name, [])}):
+            if (uid, gid) != (number, number):
+                problems.append(f"user {name} has UID {uid} and GID {gid} instead of {number}")
+        for gid in sorted({int(existing_group[1]) for existing_group in group.get(name, [])}):
+            if gid != number:
+                problems.append(f"group {name} has GID {gid} instead of {number}")
+        problems += [f"UID {number} belongs to user {other}" for other, records in passwd.items()
+                     if other != name and any(int(fields[1]) == number for fields in records)]
+        problems += [f"GID {number} belongs to group {other}" for other, records in group.items()
+                     if other != name and any(int(fields[1]) == number for fields in records)]
     return problems
 
 
