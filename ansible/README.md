@@ -99,6 +99,8 @@ ansible-playbook -i inventories/site/hosts.yml -i discovered.ini playbooks/enabl
   when its certificate changes, e.g. `nginx`.
 - `contest_ntp_server`: the IPv4 address of the `ntp_servers` host. Contestants
   need a UDP port 123 entry for it in `ufw_outbound_rules`.
+- `contest_timezone`: optional time zone that `sync-time.yml` sets on every
+  machine it touches, e.g. `Asia/Shanghai`.
 - `check_blocked_targets`, `check_free_space_paths`, `check_min_free_mb`,
   `check_max_time_offset`: optional settings of `check.yml`; see
   [Checks](#checks).
@@ -325,8 +327,10 @@ machines agree with each other even offline. On contestants and judgehosts
 it makes systemd-timesyncd follow `contest_ntp_server` and nothing else, the
 built-in fallback servers included, and waits up to a minute until each clock
 has synchronized with it; timesyncd steps a clock that is far off at once.
-Run it before the practice day, after the time server has the right time,
-so that no clock jumps during a contest.
+With `contest_timezone` set, it also sets that time zone on the time server
+and on every client, so desktop clocks show local time and `check.yml` reads
+`contest_start` in it. Run it before the practice day, after the time server
+has the right time, so that no clock jumps during a contest.
 
 It refuses contestants whose `ufw_outbound_rules` lack UDP port 123 to
 `contest_ntp_server`, since `enable-ufw.yml` would otherwise cut them off.

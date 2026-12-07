@@ -5,12 +5,19 @@
 # the contestant machines follow contest_ntp_server alone with
 # systemd-timesyncd and wait until they have synchronized with it.
 # Contestants need a UDP port 123 entry for contest_ntp_server in
-# ufw_outbound_rules.
+# ufw_outbound_rules. Every machine also gets the time zone contest_timezone,
+# when it is set, so desktop clocks show local time and check.yml reads
+# contest_start in it.
 - name: Serve time from the contest time server
   hosts: ntp_servers
   gather_facts: false
   become: true
   tasks:
+    - name: Set the time zone
+      community.general.timezone:
+        name: "{{ contest_timezone }}"
+      when: contest_timezone | default('') | length > 0
+
     # Installing chrony removes systemd-timesyncd, which only keeps time.
     - name: Install chrony
       ansible.builtin.apt:
@@ -70,6 +77,11 @@
           Add an entry with ip {{ contest_ntp_server }}, port 123 and proto udp to ufw_outbound_rules.
         quiet: true
       when: inventory_hostname in groups['contestants'] | default([])
+
+    - name: Set the time zone
+      community.general.timezone:
+        name: "{{ contest_timezone }}"
+      when: contest_timezone | default('') | length > 0
 
     - name: Install systemd-timesyncd
       ansible.builtin.apt:
