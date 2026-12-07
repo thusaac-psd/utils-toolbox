@@ -5,6 +5,7 @@ expect describes what the contest needs there, as check.yml builds it.
 """
 
 import re
+from ipaddress import ip_network
 
 CHECKS = ("accounts", "firewall", "dns", "network", "https", "usb", "bluetooth", "time", "disk",
           "reboot")
@@ -32,6 +33,17 @@ def contest_expected_accounts(names, phase, account):
 
 def _rule_key(rule):
     return (str(rule.get("proto", "tcp")), str(rule["port"]), str(rule["ip"]))
+
+
+def _as_network(address):
+    """Return address as a network, so 10.0.0.1 and 10.0.0.1/32 compare equal.
+
+    ufw writes a single address into user.rules without its /32.
+    """
+    try:
+        return ip_network(str(address), strict=False)
+    except ValueError:
+        return str(address)
 
 
 def contest_check_targets(expect):
@@ -89,23 +101,26 @@ def _firewall(facts, expect):
         if policy not in DENYING_POLICIES:
             problems.append(f"{direction} traffic is not denied by default ({policy or 'unknown'})")
 
-    expected = set(map(_rule_key, expect["outbound_rules"]))
+    expected = {(proto, port, _as_network(ip)): (proto, port, ip)
+                for proto, port, ip in map(_rule_key, expect["outbound_rules"])}
+    management = _as_network(expect["management_network"])
     found, ssh_allowed = set(), False
     for rule in ufw["rules"]:
         if len(rule) < 7:
             problems.append(f"unreadable rule {' '.join(rule)}")
             continue
         action, proto, port, destination, _, source, direction = rule[:7]
-        if action == "allow" and direction == "out" and (proto, port, destination) in expected:
-            found.add((proto, port, destination))
+        key = (proto, port, _as_network(destination))
+        if action == "allow" and direction == "out" and key in expected:
+            found.add(key)
         elif (action == "allow" and direction == "in" and proto == "tcp"
-              and source == expect["management_network"]):
+              and _as_network(source) == management):
             ssh_allowed = True
         else:
             problems.append(f"unexpected rule: {action} {direction} {proto} "
                             f"from {source} to {destination} port {port}")
     problems += [f"no rule allows {ip} port {port}/{proto}"
-                 for proto, port, ip in sorted(expected - found)]
+                 for proto, port, ip in sorted(rule for key, rule in expected.items() if key not in found)]
     if not ssh_allowed:
         problems.append(f"no rule allows SSH from {expect['management_network']}")
     if ufw.get("ipv6_ping_out"):
