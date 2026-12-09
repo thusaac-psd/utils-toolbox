@@ -82,6 +82,11 @@
         path: /var/spool/cron/crontabs/{{ user_to_remove }}
         state: absent
 
+    - name: Remove the sudo rule contest-sudo.yml gives the account
+      ansible.builtin.file:
+        path: /etc/sudoers.d/contest-{{ user_to_remove }}
+        state: absent
+
     # Also without the account: processes left under its bare UID would write
     # new files after the search below.
     - name: End the account's sessions and kill its processes

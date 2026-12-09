@@ -1,0 +1,67 @@
+---
+# Gives a contest account sudo without a password, or takes it away again.
+# With it the contestant is root: they can turn off ufw and reach any
+# network, load the USB storage drivers, change the clock and read or delete
+# what other accounts left behind. check.yml does not look at sudo rules.
+#
+#   -e account=day1                give day1 passwordless sudo
+#   -e account=day1 -e sudo=false  take it away; open root shells go on
+#
+# The rule is a file of its own in /etc/sudoers.d, so taking it away leaves
+# every other sudo rule as it was. remove-user.yml removes it too.
+- name: Give a contest account passwordless sudo, or take it away
+  hosts: contestants
+  gather_facts: false
+  become: true
+  vars:
+    contest_account_names: "{{ contest_accounts | map(attribute='name') | list }}"
+    sudo_wanted: "{{ sudo | default(true) | bool }}"
+    sudo_rule_file: /etc/sudoers.d/contest-{{ account }}
+  tasks:
+    - name: Check the requested account
+      ansible.builtin.assert:
+        that: account | default('') in contest_account_names
+        fail_msg: Pass -e account=one of {{ contest_account_names | join(', ') }}, and -e sudo=false to take sudo away.
+        quiet: true
+      run_once: true
+
+    # visudo checks the file before it is put in place, since one bad file
+    # in /etc/sudoers.d breaks sudo for everyone, Ansible included.
+    - name: Write the sudo rule
+      ansible.builtin.copy:
+        dest: "{{ sudo_rule_file }}"
+        content: "{{ account }} ALL=(ALL:ALL) NOPASSWD: ALL\n"
+        owner: root
+        group: root
+        mode: "0440"
+        validate: visudo -cf %s
+      when: sudo_wanted
+
+    - name: Remove the sudo rule
+      ansible.builtin.file:
+        path: "{{ sudo_rule_file }}"
+        state: absent
+      when: not sudo_wanted
+
+    - name: Check that the whole sudo configuration still parses
+      ansible.builtin.command: visudo -c
+      changed_when: false
+
+    # Run as the account itself, so this sees what the contestant will:
+    # sudo -n fails instead of asking when it would need a password.
+    - name: Try sudo as the account without a password
+      ansible.builtin.command:
+        argv: [runuser, -u, "{{ account }}", --, sudo, -n, "true"]
+      register: sudo_try
+      changed_when: false
+      failed_when: false
+
+    - name: Check that the account has passwordless sudo, or has none
+      ansible.builtin.assert:
+        that: (sudo_try.rc == 0) == sudo_wanted
+        fail_msg: >-
+          {{ account }} {{ 'does not exist here' if 'does not exist' in sudo_try.stderr
+          else ('still has no passwordless sudo: ' ~ sudo_try.stderr if sudo_wanted
+          else 'still has passwordless sudo, from a rule outside ' ~ sudo_rule_file
+               ~ '; look at sudo -l -U ' ~ account) }}.
+        quiet: true

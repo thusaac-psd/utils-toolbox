@@ -198,6 +198,20 @@ processes of its configured UID and clears its files, unless another account
 holds that UID. `create-accounts.yml`
 would recreate the account empty and locked.
 
+### Passwordless sudo
+
+`contest-sudo.yml -e account=day1` gives the account `sudo` without a
+password, through a file of its own, `/etc/sudoers.d/contest-day1`, which
+`visudo` checks before it is put in place. `-e sudo=false` removes that file
+again; root shells opened before then go on. Each run then tries `sudo -n`
+as the account and fails the machines where the result is not the one
+asked for. `remove-user.yml` removes the file with the account.
+
+With it the contestant is root, so the firewall, the USB block and the
+removal of the other days' files no longer hold against them, and nothing in
+`check.yml` notices. Give it only outside a contest, or when everyone
+agrees the contestants may have it.
+
 ## Collecting files
 
 `collect-files.yml` packs `src_path`, a directory or a file, on every
