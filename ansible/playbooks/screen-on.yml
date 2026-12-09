@@ -1,0 +1,221 @@
+---
+# Written by Claude and not verified; use with care. It was tried only on
+# two machines, so run it with --limit on one machine first.
+#
+# Keep the contestant screens on, the lock and login screens included, by
+# moving a virtual mouse 1 px whenever a graphical session has had no input
+# for 15 s. It changes no GNOME setting. See "Keeping screens on" in
+# README.md. Undo with -e state=off.
+- name: Keep contestant screens on
+  hosts: contestants
+  gather_facts: false
+  become: true
+  vars:
+    screen_state: "{{ state | default('on') }}"
+  tasks:
+    - name: Check the state argument
+      ansible.builtin.assert:
+        that: screen_state in ['on', 'off']
+        fail_msg: Pass -e state=on or -e state=off.
+        quiet: true
+      run_once: true
+
+    - name: Turn screen-on on
+      when: screen_state == 'on'
+      block:
+        # GNOME 3.36 blanks a locked screen and the login screen 30 s after
+        # the last input whatever idle-delay says, and turning the display
+        # on through Mutter leaves the picture black, so only input keeps
+        # them lit. Input also keeps an open session from blanking, locking
+        # or suspending, so no setting needs to change: writing the keys
+        # into each user's settings would lose the values contestants chose,
+        # and resetting them later suspends a machine idle past its timeout.
+        - name: Install the screen keeper
+          ansible.builtin.copy:
+            dest: /usr/local/sbin/contest-screen-on
+            mode: "0755"
+            content: |
+              #!/usr/bin/python3
+              # Installed by screen-on.yml. Every 5 s, for each active
+              # graphical session, ask Mutter how long it has had no input;
+              # past 15 s, move a virtual mouse 1 px right and back. Where
+              # Mutter cannot be asked, move it while the session is locked
+              # or a connected screen is off.
+              import fcntl, glob, os, re, struct, subprocess, time
+
+              INTERVAL, IDLE_MS = 5, 15000
+              UI_SET_EVBIT, UI_SET_KEYBIT, UI_SET_RELBIT = 0x40045564, 0x40045565, 0x40045566
+              UI_DEV_CREATE = 0x5501
+              EV_SYN, EV_KEY, EV_REL, REL_X, REL_Y, BTN_LEFT = 0, 1, 2, 0, 1, 0x110
+
+
+              def run(cmd):
+                  return subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout
+
+
+              def read(path):
+                  try:
+                      with open(path) as f:
+                          return f.read().strip()
+                  except OSError:
+                      return ""
+
+
+              def screen_off():
+                  for dpms in glob.glob("/sys/class/drm/card*-*/dpms"):
+                      conn = os.path.dirname(dpms)
+                      if read(conn + "/status") == "connected" and read(dpms) != "On":
+                          return True
+                  return False
+
+
+              def idle_ms(user):
+                  uid = run(["id", "-u", user]).strip()
+                  out = run(["runuser", "-u", user, "--", "env",
+                             "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/%s/bus" % uid,
+                             "gdbus", "call", "--session",
+                             "--dest", "org.gnome.Mutter.IdleMonitor",
+                             "--object-path", "/org/gnome/Mutter/IdleMonitor/Core",
+                             "--method", "org.gnome.Mutter.IdleMonitor.GetIdletime"])
+                  m = re.search(r"uint64 (\d+)", out)
+                  return int(m.group(1)) if m else None
+
+
+              def needs_input():
+                  for line in run(["loginctl", "list-sessions", "--no-legend"]).splitlines():
+                      props = dict(p.split("=", 1) for p in run(
+                          ["loginctl", "show-session", line.split()[0],
+                           "-p", "Name", "-p", "Type", "-p", "Active", "-p", "LockedHint"]).split()
+                          if "=" in p)
+                      if props.get("Active") != "yes" or props.get("Type") not in ("x11", "wayland"):
+                          continue
+                      idle = idle_ms(props.get("Name", ""))
+                      if idle is None:
+                          if props.get("LockedHint") == "yes" or screen_off():
+                              return True
+                      elif idle >= IDLE_MS:
+                          return True
+                  return False
+
+
+              def emit(fd, etype, code, value):
+                  os.write(fd, struct.pack("llHHi", 0, 0, etype, code, value))
+
+
+              fd = os.open("/dev/uinput", os.O_WRONLY | os.O_NONBLOCK)
+              fcntl.ioctl(fd, UI_SET_EVBIT, EV_KEY)
+              fcntl.ioctl(fd, UI_SET_EVBIT, EV_REL)
+              fcntl.ioctl(fd, UI_SET_KEYBIT, BTN_LEFT)
+              fcntl.ioctl(fd, UI_SET_RELBIT, REL_X)
+              fcntl.ioctl(fd, UI_SET_RELBIT, REL_Y)
+              # struct uinput_user_dev: name[80], input_id, ff_effects_max, 4 x abs[64]
+              os.write(fd, struct.pack("80sHHHHi", b"contest-screen-on", 0x03, 1, 1, 1, 0)
+                       + bytes(4 * 64 * 4))
+              fcntl.ioctl(fd, UI_DEV_CREATE)
+              time.sleep(2)  # let the display server pick the device up
+
+              while True:
+                  try:
+                      if needs_input():
+                          for dx in (1, -1):
+                              emit(fd, EV_REL, REL_X, dx)
+                              emit(fd, EV_SYN, 0, 0)
+                              time.sleep(0.05)
+                  except Exception as e:  # keep going; systemd logs it
+                      print(e, flush=True)
+                  time.sleep(INTERVAL)
+          register: screen_script
+
+        - name: Install the screen keeper service
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/contest-screen-on.service
+            mode: "0644"
+            content: |
+              # Installed by screen-on.yml.
+              [Unit]
+              Description=Keep the contestant screen lit with a virtual mouse
+              After=systemd-logind.service
+
+              [Service]
+              ExecStart=/usr/local/sbin/contest-screen-on
+              Restart=always
+              RestartSec=5
+
+              [Install]
+              WantedBy=multi-user.target
+          register: screen_unit
+
+        - name: Start the screen keeper
+          ansible.builtin.systemd_service:
+            name: contest-screen-on.service
+            enabled: true
+            state: "{{ 'restarted' if (screen_script is changed or screen_unit is changed) else 'started' }}"
+            daemon_reload: "{{ screen_unit is changed }}"
+
+    - name: Turn screen-on off
+      when: screen_state == 'off'
+      block:
+        - name: Look for the screen keeper service
+          ansible.builtin.stat:
+            path: /etc/systemd/system/contest-screen-on.service
+          register: screen_unit_file
+
+        # Stopping it closes /dev/uinput, which removes the virtual mouse.
+        - name: Stop the screen keeper
+          ansible.builtin.systemd_service:
+            name: contest-screen-on.service
+            enabled: false
+            state: stopped
+          when: screen_unit_file.stat.exists
+
+        - name: Remove the screen keeper
+          ansible.builtin.file:
+            path: "{{ item }}"
+            state: absent
+          loop:
+            - /etc/systemd/system/contest-screen-on.service
+            - /usr/local/sbin/contest-screen-on
+          register: screen_removed
+
+        - name: Reload systemd
+          ansible.builtin.systemd_service:
+            daemon_reload: true
+          when: screen_removed is changed
+
+        # An earlier version of this playbook wrote system dconf defaults.
+        # Remove them if they are still there; it never touches the keys in
+        # users' own settings.
+        - name: Remove dconf defaults left by an earlier version
+          ansible.builtin.shell: |
+            changed=
+            for f in /etc/dconf/db/local.d/90-contest-screen-on /etc/dconf/db/gdm.d/90-contest-screen-on; do
+              if [ -e "$f" ]; then rm "$f"; changed=yes; fi
+            done
+            for p in /etc/dconf/profile/user /etc/dconf/profile/gdm; do
+              if grep -q '^# contest-screen-on' "$p" 2>/dev/null; then rm "$p"; changed=yes; fi
+            done
+            if [ -n "$changed" ]; then dconf update; echo removed; fi
+          register: screen_old_dconf
+          changed_when: "'removed' in screen_old_dconf.stdout"
+
+    - name: Wait for the screens to light
+      ansible.builtin.wait_for:
+        timeout: 8
+      when: screen_state == 'on'
+
+    - name: Read the screen state
+      ansible.builtin.shell: |
+        dpms=$(for d in /sys/class/drm/card*-*; do
+          [ "$(cat "$d/status" 2>/dev/null)" = connected ] && echo "${d#*/card[0-9]-}=$(cat "$d/dpms")"
+        done | paste -sd,)
+        sessions=$(for s in $(loginctl list-sessions --no-legend | awk '{print $1}'); do
+          eval "$(loginctl show-session "$s" -p Name -p Type -p LockedHint | sed 's/=\(.*\)/="\1"/')"
+          case "$Type" in x11|wayland) echo "$Name/$([ "$LockedHint" = yes ] && echo locked || echo open)" ;; esac
+        done | paste -sd,)
+        echo "screen $dpms keeper=$(systemctl is-active contest-screen-on 2>/dev/null) sessions=$sessions"
+      register: screen_report
+      changed_when: false
+
+    - name: Show the result
+      ansible.builtin.debug:
+        msg: "{{ screen_report.stdout }}"

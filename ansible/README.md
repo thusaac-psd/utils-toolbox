@@ -30,6 +30,7 @@ and web servers that need a certificate in `https_servers`. Use `--limit seat-01
 | `trust-ca.yml` | Trust a CA certificate made elsewhere, in the system trust store and in Firefox. See [Trusting a CA made elsewhere](#trusting-a-ca-made-elsewhere). |
 | `sync-time.yml` | Serve time from `ntp_servers` and keep the contestant machines' clocks in step with it. See [Time](#time). |
 | `disable-bluetooth.yml` | Stop and mask Bluetooth. |
+| `screen-on.yml` | Keep the contestant screens on, lock and login screens included, with a virtual mouse; changes no setting. `-e state=off` undoes it. Written by Claude and not verified; use with care. See [Keeping screens on](#keeping-screens-on). |
 | `disable-usb-storage.yml` | Stop USB drives, card readers and external disks from working; keyboards and mice are unaffected. See [USB storage](#usb-storage). |
 | `enable-usb-storage.yml` | Undo `disable-usb-storage.yml`, drives left plugged in included. See [USB storage](#usb-storage). |
 | `enable-ufw.yml` | Replace all UFW rules with the contest policy, on one machine first and then on the rest in parallel. Pings cannot go out, over IPv4 or IPv6. |
@@ -424,6 +425,39 @@ on a single machine and resolves the contest names with
 `setup-hosts-file.yml`, so it leaves out `setup-local-dns.yml`, the time
 server's chrony, the `https` and `usb` checks and the SSH probe of the next
 contestant machine.
+
+## Keeping screens on
+
+**Written by Claude and not verified; use with care.** It was tried only on
+two machines (a locked session and the login screen), so run it with
+`--limit` on one machine first.
+
+`screen-on.yml` installs `contest-screen-on.service` on the contestant
+machines. Every 5 s it asks Mutter, through each graphical session's bus, how
+long the session has had no input, and past 15 s it moves a virtual mouse
+named `contest-screen-on` 1 px right and back. So no screen goes dark: not an
+open session, not a locked one, not the login screen. A session in use gets
+no extra input, and nothing is unlocked; a locked GNOME session shows a mostly
+black screen with the clock.
+
+```sh
+ansible-playbook -i inventories/site/hosts.yml playbooks/screen-on.yml -f 60
+ansible-playbook -i inventories/site/hosts.yml playbooks/screen-on.yml -f 60 -e state=off
+```
+
+It changes no GNOME setting, on purpose. GNOME 3.36 blanks a locked screen
+and the login screen 30 s after the last input whatever `idle-delay` says, so
+settings cannot keep those lit, and turning the display on through Mutter
+leaves it black. Writing `idle-delay` and the idle suspend into each user's
+settings also loses the values contestants chose for themselves, and
+resetting them afterwards suspends at once every machine already idle past
+its suspend timeout: an earlier version did that to 7 machines on 2026-12-09.
+Their network cards cannot wake them (`power/wakeup` is disabled); a key on
+the USB keyboard wakes them with the session intact, while holding the power
+button restarts them and loses it.
+
+`state=off` stops and removes the service, which removes the virtual mouse,
+and removes the system dconf files that earlier version left behind.
 
 ## USB storage
 
