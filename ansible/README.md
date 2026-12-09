@@ -40,6 +40,7 @@ and web servers that need a certificate in `https_servers`. Use `--limit seat-01
 | `restore-files.yml` | Unpack one machine's archive on another, for a contestant who moves. See [Moving a contestant](#moving-a-contestant). |
 | `send-file.yml` | Copy a file. Pass `-e dest_owner=...` or `-e dest_mode=...` when needed. |
 | `run-command.yml` | Run a shell command as root and show its output. |
+| `shutdown.yml` | Power the contestant machines off; needs `-e confirm=yes`. Only each machine's power button starts it again, since their network cards cannot wake them. |
 | `configure-judgehost.yml` | Write the API credentials, drop the SUID bit from `runguard` and create the run accounts. |
 
 ## Controller version

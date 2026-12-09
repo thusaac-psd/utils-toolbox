@@ -1,0 +1,36 @@
+---
+# Powers the contestant machines off, for the night or after the contest.
+# Their network cards cannot wake them (power/wakeup is disabled), so only
+# the power button of each machine starts it again. Unsaved work in open
+# sessions is lost; collect files first if they are still needed.
+#
+#   -e confirm=yes                 required, so a stray run powers nothing off
+#   --limit room332, --limit 10.3.32.60   power off fewer machines
+#
+# A machine the network drops shows as unreachable; run it again for those.
+- name: Power the contestant machines off
+  hosts: contestants
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Check the confirmation
+      ansible.builtin.assert:
+        that: confirm | default('') == 'yes'
+        fail_msg: This powers the machines off, and only their power buttons start them again. Pass -e confirm=yes.
+        quiet: true
+      run_once: true
+
+    - name: Power off
+      community.general.shutdown:
+        msg: Powered off by the contest staff
+
+    # Delegated to the controller, where ansible_host alone would name the
+    # controller itself, so take the machine's address from hostvars.
+    - name: Wait until the machine no longer answers on SSH
+      ansible.builtin.wait_for:
+        host: "{{ hostvars[inventory_hostname].ansible_host | default(inventory_hostname) }}"
+        port: 22
+        state: stopped
+        timeout: 180
+      delegate_to: localhost
+      become: false
