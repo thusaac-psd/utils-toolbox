@@ -1,0 +1,145 @@
+---
+# Packs src_path on every contestant machine into
+# dest_dir/<inventory name>.tar.gz on the controller, and writes
+# <inventory name>.manifest.json beside it with the type, size,
+# modification time and SHA-256 of every file. Run it after
+# account-control.yml -e op=logout, so that nothing changes while it packs.
+#
+#   -e account=day1 -e src_path=/home/day1/contest -e dest_dir=collected/day1
+#   -e live=true       collect while the account is still in use, e.g. to move
+#                      a contestant to another machine
+#   -e overwrite=true  replace archives from an earlier run, which are kept
+#                      otherwise, so that a rerun only fills the gaps
+#
+# A relative dest_dir is taken from the directory ansible-playbook runs in.
+- name: Collect files from the contestant machines
+  hosts: contestants
+  gather_facts: false
+  become: true
+  vars:
+    contest_account_names: "{{ contest_accounts | map(attribute='name') | list }}"
+    collect_live: "{{ live | default(false) | bool }}"
+    collect_overwrite: "{{ overwrite | default(false) | bool }}"
+    collect_path: "{{ src_path | default('') | regex_replace('/+$', '') }}"
+    collect_dir: "{{ dest_dir | default('') | expanduser }}"
+    collect_dest: "{{ collect_dir | realpath }}"
+    collect_archive: "{{ collect_dest }}/{{ inventory_hostname }}.tar.gz"
+  tasks:
+    - name: Check the arguments
+      ansible.builtin.assert:
+        that:
+          - collect_path is match('/')
+          - collect_path is not search('//|(^|/)\.\.?(/|$)')
+          - collect_dir | length > 0
+          - collect_live or account | default('') in contest_account_names
+        fail_msg: >-
+          Pass -e src_path=<absolute path on the machines> -e dest_dir=<directory on the controller>
+          and -e account=<one of {{ contest_account_names | join(', ') }}>, whose contest has ended;
+          with -e live=true the account is not checked.
+        quiet: true
+      run_once: true
+
+    - name: Create the destination directory on the controller
+      ansible.builtin.file:
+        path: "{{ collect_dest }}"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      become: false
+      run_once: true
+
+    - name: Look for an archive from an earlier run
+      ansible.builtin.stat:
+        path: "{{ collect_archive }}"
+        get_checksum: false
+      delegate_to: localhost
+      become: false
+      register: archive_before
+
+    - name: Keep the archive from the earlier run
+      ansible.builtin.set_fact:
+        collect_result: {state: kept}
+      when: archive_before.stat.exists and not collect_overwrite
+
+    - name: Collect the files
+      when: not (archive_before.stat.exists and not collect_overwrite)
+      block:
+        - name: Read whether the account is locked and how many processes it has
+          ansible.builtin.shell: |
+            uid=$(id -u -- {{ account | quote }} 2>/dev/null) || { echo missing; exit 0; }
+            echo "$(passwd -S -- {{ account | quote }} | cut -d ' ' -f 2) $(ps -o stat= -u "$uid" | grep -vc '^Z')"
+          register: account_use
+          changed_when: false
+          when: not collect_live
+
+        # Files still being written would be packed half-way.
+        - name: Refuse while the contest is still on for the account
+          ansible.builtin.assert:
+            that: account_use.stdout.split() == ['L', '0']
+            fail_msg: >-
+              {% if account_use.stdout == 'missing' %}{{ account }} does not exist here, so
+              remove-user.yml has probably removed its files already.
+              {% else %}{{ account }} {{ 'is unlocked' if account_use.stdout.split()[0] != 'L'
+              else 'still has ' ~ account_use.stdout.split()[1] ~ ' processes' }}. End its contest
+              first with account-control.yml -e op=logout -e account={{ account }}, or pass
+              -e live=true to collect anyway.{% endif %} Nothing was collected.
+            quiet: true
+          when: not collect_live
+
+        - name: Look up the SSH login, which fetch copies the archive as
+          ansible.builtin.command: id -un
+          become: false
+          register: ssh_login
+          changed_when: false
+
+        - name: Pack the files
+          contest_collect:
+            path: "{{ collect_path }}"
+            owner: "{{ ssh_login.stdout }}"
+          register: packed
+
+        - name: Copy the archive to the controller
+          when: packed.state == 'collected'
+          block:
+            # Fetch with become would read the whole archive into memory.
+            - name: Fetch the archive
+              ansible.builtin.fetch:
+                src: "{{ packed.archive }}"
+                dest: "{{ collect_archive }}.part"
+                flat: true
+              become: false
+
+            - name: Check the archive, write its manifest and give it its final name
+              contest_archive:
+                archive: "{{ collect_archive }}.part"
+                finalize_as: "{{ collect_archive }}"
+                manifest: "{{ collect_dest }}/{{ inventory_hostname }}.manifest.json"
+              delegate_to: localhost
+              become: false
+              register: listed
+          always:
+            - name: Remove the archive from the machine
+              ansible.builtin.file:
+                path: "{{ packed.tmpdir }}"
+                state: absent
+
+        - name: Show what tar warned about
+          ansible.builtin.debug:
+            msg: "{{ packed.warnings_from_tar }}"
+          when: packed.warnings_from_tar | default([]) | length > 0
+
+        - name: Note the result
+          ansible.builtin.set_fact:
+            collect_result: >-
+              {{ {'state': 'missing'} if packed.state == 'missing' else
+                 {'state': 'collected', 'files': listed.files, 'bytes': listed.bytes,
+                  'warnings': packed.warnings_from_tar | length > 0} }}
+
+    - name: Summarize the collection on all machines
+      ansible.builtin.debug:
+        msg: >-
+          {{ ansible_play_hosts_all | contest_collect_summary(
+               ansible_play_hosts_all | contest_hostvar(hostvars, 'collect_result'),
+               collect_dest,
+               ansible_play_hosts_all | difference(ansible_play_hosts)) }}
+      run_once: true

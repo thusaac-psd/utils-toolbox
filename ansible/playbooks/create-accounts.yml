@@ -1,0 +1,83 @@
+---
+# Creates every account in contest_accounts with its fixed UID and GID and its
+# password locked, without subordinate IDs; account-control.yml unlocks them.
+# Accounts that already exist only lose any subordinate IDs, so a rerun during
+# the contest (for a replaced machine, say) never locks an account in use.
+- name: Create the contest accounts, locked
+  hosts: contestants
+  gather_facts: false
+  become: true
+  vars_prompt:
+    - name: initial_password
+      prompt: "Enter the initial password for every contest account"
+      private: true
+      confirm: true
+  tasks:
+    - name: Refuse an empty password
+      ansible.builtin.assert:
+        that: initial_password | length > 0
+        fail_msg: The password is empty.
+        quiet: true
+      run_once: true
+
+    - name: Hash the password once for every machine
+      ansible.builtin.set_fact:
+        initial_password_hash: "{{ initial_password | password_hash('sha512') }}"
+      run_once: true
+      no_log: true
+
+    - name: Read the user database
+      ansible.builtin.getent:
+        database: passwd
+
+    - name: Read the group database
+      ansible.builtin.getent:
+        database: group
+
+    # usermod -u would renumber only the files in the home directory, leaving
+    # files elsewhere with the old UID for the next account that gets it.
+    - name: Refuse accounts and IDs that clash with the fixed numbers
+      ansible.builtin.assert:
+        that: clashes | length == 0
+        fail_msg: >-
+          {{ clashes | join('; ') }}. Remove the clashing account
+          (remove-user.yml for a contest account) or change contest_accounts.
+        quiet: true
+      vars:
+        clashes: "{{ contest_accounts | contest_account_clashes(ansible_facts.getent_passwd, ansible_facts.getent_group) }}"
+
+    - name: Create the groups
+      ansible.builtin.group:
+        name: "{{ item.name }}"
+        gid: "{{ item.uid }}"
+      loop: "{{ contest_accounts }}"
+      loop_control:
+        label: "{{ item.name }}"
+
+    # useradd stores the hash with a leading "!", so the account is locked
+    # from the moment it exists.
+    - name: Create the missing accounts with their password locked
+      ansible.builtin.user:
+        name: "{{ item.name }}"
+        uid: "{{ item.uid }}"
+        group: "{{ item.name }}"
+        shell: /bin/bash
+        password: "{{ initial_password_hash }}"
+        password_lock: true
+      loop: "{{ contest_accounts }}"
+      loop_control:
+        label: "{{ item.name }}"
+      when: item.name not in ansible_facts.getent_passwd
+
+    # useradd gives each account 65536 subordinate UIDs and GIDs. Where uidmap
+    # is installed, they let the account run processes and write files under
+    # those IDs (rootless containers, unshare), out of reach of the UID that
+    # account-control.yml kills and remove-user.yml clears.
+    - name: Remove the subordinate UIDs and GIDs of the accounts
+      ansible.builtin.lineinfile:
+        path: "{{ item.0 }}"
+        regexp: "^({{ item.1.name | regex_escape }}|{{ item.1.uid }}):"
+        state: absent
+      loop: "{{ ['/etc/subuid', '/etc/subgid'] | product(contest_accounts) | list }}"
+      loop_control:
+        label: "{{ item.1.name }} in {{ item.0 }}"

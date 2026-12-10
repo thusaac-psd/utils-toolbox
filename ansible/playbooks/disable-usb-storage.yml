@@ -1,0 +1,111 @@
+---
+# Stops the kernel from loading the USB mass-storage drivers, so USB drives,
+# USB card readers and external disks never appear as disks on contestant
+# machines. Keyboards, mice, headsets and other USB devices keep working.
+- name: Block USB storage on contestant machines
+  hosts: contestants
+  gather_facts: false
+  become: true
+  vars:
+    usb_storage_conf: /etc/modprobe.d/contest-usb-storage.conf
+    # Prints "<kernel version> yes" for each bootable kernel whose initramfs
+    # carries the block, "<kernel version> no" for the others. The initramfs
+    # holds the drivers, so without the block in it a drive plugged in while
+    # the machine boots loads them before the block applies, and stays usable.
+    initramfs_block_script: |
+      for kernel in /boot/vmlinuz-*; do
+        version=${kernel#/boot/vmlinuz-}
+        [ -e "/boot/initrd.img-$version" ] || continue
+        if lsinitramfs "/boot/initrd.img-$version" | grep -qxF {{ usb_storage_conf[1:] | quote }}; then
+          echo "$version yes"
+        else
+          echo "$version no"
+        fi
+      done
+  tasks:
+    # A machine that boots from a USB disk could no longer find its root
+    # filesystem, and a mounted drive keeps the driver loaded.
+    - name: Find filesystems and swap in use on USB disks
+      ansible.builtin.shell: |
+        lsblk -dnro NAME,TRAN | while read -r disk tran; do
+          [ "$tran" = usb ] || continue
+          lsblk -nro MOUNTPOINT "/dev/$disk" | awk -v disk="$disk" 'NF { print "/dev/" disk ": " $0 }'
+        done
+      register: usb_mounts
+      changed_when: false
+
+    - name: Refuse to block USB storage while a USB disk is in use
+      ansible.builtin.assert:
+        that: usb_mounts.stdout_lines | length == 0
+        fail_msg: >-
+          USB disks are in use: {{ usb_mounts.stdout_lines | join(', ') }}.
+          Unmount them first, or leave this machine out if it boots from USB.
+        quiet: true
+
+    # blacklist stops the drivers loading for a plugged-in device; install
+    # also makes every modprobe of them fail, whether asked for by name or
+    # as a dependency. The ums-* card reader drivers need usb_storage, so
+    # they cannot load either.
+    - name: Block the USB storage drivers from loading
+      ansible.builtin.copy:
+        dest: "{{ usb_storage_conf }}"
+        mode: "0644"
+        content: |
+          # Managed by Ansible (disable-usb-storage.yml); local edits are overwritten.
+          blacklist usb_storage
+          blacklist uas
+          install usb_storage /bin/false
+          install uas /bin/false
+      register: usb_storage_block
+
+    # Unloading detaches any drive still plugged in, mounted or not; the
+    # check above made sure none is mounted.
+    - name: Unload the USB storage drivers
+      ansible.builtin.shell: |
+        [ -e /sys/module/usb_storage ] || exit 0
+        rmmod $(ls /sys/module/usb_storage/holders) usb_storage && echo unloaded
+      register: unloaded
+      changed_when: unloaded.stdout == 'unloaded'
+
+    - name: Check that the USB storage drivers refuse to load
+      ansible.builtin.shell: |
+        for module in usb_storage uas; do
+          if modprobe "$module" 2>/dev/null || [ -e "/sys/module/$module" ]; then
+            echo "$module"
+          fi
+        done
+      register: loadable
+      changed_when: false
+      failed_when: loadable.stdout_lines | length > 0
+
+    - name: Find the initramfs images without the block
+      ansible.builtin.shell: "{{ initramfs_block_script }}"
+      register: initramfs_before
+      changed_when: false
+
+    # Also rebuilds the images that already carry the block whenever the
+    # block changes, so that none keeps an older version of it. The check
+    # above, not a handler, decides the rest, so an image a failed run left
+    # behind is still rebuilt on the next run.
+    - name: Rebuild the initramfs images without the block
+      ansible.builtin.command: update-initramfs -u -k {{ item.split()[0] }}
+      loop: "{{ initramfs_before.stdout_lines }}"
+      loop_control:
+        label: "{{ item.split()[0] }}"
+      when: usb_storage_block.changed or item.split()[1] == 'no'
+      changed_when: true
+
+    - name: Find initramfs images still without the block
+      ansible.builtin.shell: "{{ initramfs_block_script }}"
+      register: initramfs_after
+      changed_when: false
+
+    - name: Fail if an initramfs still lacks the block
+      ansible.builtin.assert:
+        that: unblocked | length == 0
+        fail_msg: >-
+          The initramfs of kernel {{ unblocked | join(', ') }} lacks the block,
+          so a drive plugged in while the machine boots would still work.
+        quiet: true
+      vars:
+        unblocked: "{{ initramfs_after.stdout_lines | select('search', ' no$') | map('regex_replace', ' no$', '') | list }}"

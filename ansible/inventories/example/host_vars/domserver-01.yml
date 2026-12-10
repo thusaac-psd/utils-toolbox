@@ -1,0 +1,3 @@
+---
+tls_server_names: [domjudge.contest.internal]
+tls_reload_service: nginx

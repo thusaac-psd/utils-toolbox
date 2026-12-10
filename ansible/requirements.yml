@@ -1,4 +1,9 @@
 ---
+# Upper bounds keep the collections on releases that still support
+# ansible-core 2.19, the controller needed for Ubuntu 20.04 machines (see
+# README.md). community.general 14 is the first to require 2.19.
 collections:
   - name: community.crypto
+    version: ">=3.0.0,<4.0.0"
   - name: community.general
+    version: ">=14.0.0,<15.0.0"

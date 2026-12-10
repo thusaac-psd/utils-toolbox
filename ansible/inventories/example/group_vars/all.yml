@@ -1,4 +1,7 @@
 ---
+# The SSH login Ansible uses on every machine.
+ansible_user: operator
+
 # Used by setup-local-dns.yml and setup-ca.yml. Every name must sit under
 # contest_domain: clients send only that domain to the contest DNS server,
 # and the contest CA can only sign names inside it.
@@ -9,3 +12,10 @@ contest_dns_records:
     ip: 192.0.2.40
   - name: print.contest.internal
     ip: 192.0.2.41
+
+# Used by sync-time.yml and check.yml: the IPv4 address of the ntp_servers
+# host, which every contestant machine keeps its clock in step with.
+contest_ntp_server: 192.0.2.53
+
+# Used by sync-time.yml: the time zone of every machine it touches.
+contest_timezone: Asia/Shanghai

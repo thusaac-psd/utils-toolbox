@@ -1,0 +1,152 @@
+---
+# Unpacks an archive from collect-files.yml on one machine, at the path it
+# was collected from, as the contest account: for a contestant who moves to
+# another machine during the contest.
+#
+#   collect-files.yml --limit seat-017 -e live=true -e src_path=/home/day1/contest -e dest_dir=collected/day1-moves
+#   restore-files.yml --limit seat-140 -e account=day1 -e src_path=/home/day1/contest -e archive=collected/day1-moves/seat-017.tar.gz
+#
+# The path must be missing or an empty directory on the new machine, so
+# nothing there is overwritten. A relative archive path is taken from the
+# directory ansible-playbook runs in.
+- name: Restore collected files on a contestant machine
+  hosts: contestants
+  gather_facts: false
+  become: true
+  vars:
+    contest_account_names: "{{ contest_accounts | map(attribute='name') | list }}"
+    restore_path: "{{ src_path | default('') | regex_replace('/+$', '') }}"
+    restore_archive_arg: "{{ archive | default('') | expanduser }}"
+    restore_archive: "{{ restore_archive_arg | realpath }}"
+  tasks:
+    - name: Check the arguments
+      ansible.builtin.assert:
+        that:
+          - account | default('') in contest_account_names
+          - restore_path is match('/')
+          - restore_path is not search('//|(^|/)\.\.?(/|$)')
+          - restore_archive_arg | length > 0
+        fail_msg: >-
+          Pass -e account=<one of {{ contest_account_names | join(', ') }}>
+          -e src_path=<the path the archive was collected from>
+          -e archive=<the archive on the controller>.
+        quiet: true
+      run_once: true
+
+    # Every machine would get the same contestant's files.
+    - name: Refuse more than one machine
+      ansible.builtin.assert:
+        that: ansible_play_hosts_all | length == 1
+        fail_msg: >-
+          This run would reach {{ ansible_play_hosts_all | length }} machines. Pass --limit with the
+          one machine to restore to.
+        quiet: true
+      run_once: true
+
+    - name: Read the archive on the controller
+      contest_archive:
+        archive: "{{ restore_archive }}"
+      delegate_to: localhost
+      become: false
+      register: archive_contents
+
+    - name: Refuse an archive that does not hold the path alone
+      ansible.builtin.assert:
+        that:
+          - archive_contents.top_names == [restore_path | basename]
+          - archive_contents.unsafe_names | length == 0
+        fail_msg: >-
+          {% if archive_contents.unsafe_names %}The archive has members that point outside it, such as
+          {{ archive_contents.unsafe_names | join(', ') }}.{% else %}The archive holds
+          {{ archive_contents.top_names | join(', ') }}, not {{ restore_path | basename }}; was it
+          collected from {{ restore_path }}?{% endif %}
+        quiet: true
+
+    - name: Look up the account
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ account }}"
+        fail_key: false
+
+    - name: Refuse a machine without the account
+      ansible.builtin.assert:
+        that: ansible_facts.getent_passwd[account] is not none
+        fail_msg: "{{ account }} does not exist here; create it with create-accounts.yml."
+        quiet: true
+
+    - name: Read what is at the path now
+      ansible.builtin.shell: |
+        path={{ restore_path | quote }}
+        if [ -L "$path" ]; then echo 'a symbolic link'
+        elif [ -d "$path" ]; then
+          if [ -z "$(ls -A -- "$path")" ]; then echo empty; else echo 'a directory with files'; fi
+        elif [ -e "$path" ]; then echo 'a file'
+        else echo missing
+        fi
+      register: target_state
+      changed_when: false
+
+    - name: Refuse to overwrite anything
+      ansible.builtin.assert:
+        that: target_state.stdout in ['missing', 'empty']
+        fail_msg: >-
+          {{ restore_path }} is {{ target_state.stdout }} here, and restoring never overwrites.
+          Move it away first.
+        quiet: true
+
+    - name: Create the directories above the path as the account
+      ansible.builtin.file:
+        path: "{{ restore_path | dirname }}"
+        state: directory
+      become_user: "{{ account }}"
+
+    - name: Unpack the archive
+      block:
+        - name: Create a directory for the archive on the machine
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: contest-restore-
+          register: restore_tmp
+
+        - name: Copy the archive to the machine
+          ansible.builtin.copy:
+            src: "{{ restore_archive }}"
+            dest: "{{ restore_tmp.path }}/files.tar.gz"
+            mode: "0600"
+
+        # root opens the archive, and tar reads it from stdin with nothing but
+        # the account's IDs, so whatever the archive holds lands only where
+        # the account could write anyway. --preserve-permissions keeps the
+        # modes as they were instead of applying root's umask.
+        - name: Unpack the archive as the account
+          ansible.builtin.shell: >-
+            setpriv --reuid={{ ansible_facts.getent_passwd[account][1] }}
+            --regid={{ ansible_facts.getent_passwd[account][2] }} --clear-groups --
+            tar --extract --gzip --file=- --keep-old-files --preserve-permissions
+            --directory={{ restore_path | dirname | quote }}
+            < {{ (restore_tmp.path ~ '/files.tar.gz') | quote }}
+      always:
+        - name: Remove the archive from the machine
+          ansible.builtin.file:
+            path: "{{ restore_tmp.path }}"
+            state: absent
+          when: restore_tmp.path is defined
+
+    - name: Count what is at the path now
+      ansible.builtin.shell: find {{ restore_path | quote }} -printf x | wc -c
+      register: restored_count
+      changed_when: false
+
+    - name: Check that everything in the archive arrived
+      ansible.builtin.assert:
+        that: restored_count.stdout | int >= archive_contents.members
+        fail_msg: >-
+          {{ restore_path }} holds {{ restored_count.stdout }} entries, but the archive
+          {{ archive_contents.members }}.
+        quiet: true
+
+    - name: Report the restore
+      ansible.builtin.debug:
+        msg: >-
+          Restored {{ archive_contents.files }} files ({{ archive_contents.bytes }} bytes) from
+          {{ restore_archive }} into {{ restore_path }} on {{ inventory_hostname }}.

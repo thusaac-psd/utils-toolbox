@@ -1,11 +1,13 @@
 ---
-# Replaces all existing UFW rules with the contest policy, one host at a time.
+# Replaces all existing UFW rules with the contest policy. The first machine
+# goes alone, so a policy that locks out SSH stops the run there; the rest then
+# go in parallel, as many at once as -f allows, and a machine that fails stops
+# only itself. Outgoing pings are blocked over IPv6 as well as IPv4.
 - name: Restrict network access on contestant machines
   hosts: contestants
   gather_facts: false
   become: true
-  serial: 1
-  any_errors_fatal: true
+  serial: [1, "100%"]
   tasks:
     - name: Read the management SSH connection
       ansible.builtin.command: printenv SSH_CONNECTION
@@ -26,6 +28,15 @@
     - name: Reset UFW
       community.general.ufw:
         state: reset
+
+    # ufw's own IPv6 rules let every machine send pings, though the IPv4 ones
+    # do not, so contestants could still ping each other over IPv6 with
+    # outgoing traffic denied. Pings from outside are still answered.
+    - name: Stop IPv6 pings going out, as IPv4 ones do not
+      ansible.builtin.replace:
+        path: /etc/ufw/before6.rules
+        regexp: '^(-A ufw6-before-output -p icmpv6 --icmpv6-type echo-request -j ACCEPT)$'
+        replace: '# \1  (removed by enable-ufw.yml)'
 
     - name: Allow SSH from the management network
       community.general.ufw:
@@ -57,7 +68,7 @@
     - name: Drop the existing SSH connection
       ansible.builtin.meta: reset_connection
 
-    - name: Verify a fresh SSH connection before moving to the next host
+    - name: Verify a fresh SSH connection
       ansible.builtin.wait_for_connection:
         connect_timeout: 5
         timeout: 15

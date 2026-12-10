@@ -1,0 +1,148 @@
+#!/usr/bin/python
+"""Read a collected archive on the controller and list what it holds."""
+
+DOCUMENTATION = r"""
+module: contest_archive
+short_description: Read a collected archive on the controller and list what it holds
+description:
+  - Reads every member of the gzipped tar archive I(archive), which also
+    checks it is complete, and counts the files, directories and links in
+    it. Nothing is extracted.
+  - With I(finalize_as), writes I(manifest), a JSON list of every member
+    with its type, size, modification time and the SHA-256 of each file,
+    then renames I(archive) to I(finalize_as). An interrupted fetch thus
+    never leaves an archive under its final name.
+  - Run it on the controller, with delegate_to localhost.
+options:
+  archive:
+    description: Path of the archive on the controller.
+    type: path
+    required: true
+  finalize_as:
+    description: Path to rename the archive to once read.
+    type: path
+  manifest:
+    description: Path of the manifest to write. Required with I(finalize_as).
+    type: path
+"""
+
+RETURN = r"""
+members:
+  description: Number of members, directories and links included.
+  type: int
+files:
+  description: Number of regular files.
+  type: int
+bytes:
+  description: Total size of the regular files.
+  type: int
+top_names:
+  description: The distinct first path components of the members.
+  type: list
+unsafe_names:
+  description: Up to 20 members whose name is absolute or has a .. component, or whose hard link target does.
+  type: list
+"""
+
+import hashlib
+import json
+import os
+import tarfile
+import tempfile
+
+from ansible.module_utils.basic import AnsibleModule
+
+CHUNK = 1 << 20
+SAMPLE_SIZE = 20
+
+
+def is_unsafe(name):
+    return name.startswith("/") or ".." in name.split("/")
+
+
+def member_type(member):
+    if member.isreg():
+        return "file"
+    if member.isdir():
+        return "directory"
+    if member.issym():
+        return "symlink"
+    if member.islnk():
+        return "hardlink"
+    return "other"
+
+
+def sha256_of(stream):
+    digest = hashlib.sha256()
+    for chunk in iter(lambda: stream.read(CHUNK), b""):
+        digest.update(chunk)
+    return digest.hexdigest()
+
+
+def read_archive(path):
+    entries, top_names, unsafe = [], [], []
+    with tarfile.open(path, "r:gz") as archive:
+        for member in archive:
+            name = member.name.rstrip("/") or member.name
+            entry = {"path": name, "type": member_type(member), "size": member.size,
+                     "mtime": member.mtime, "mode": "%04o" % member.mode}
+            if member.isreg():
+                entry["sha256"] = sha256_of(archive.extractfile(member))
+            if member.issym() or member.islnk():
+                entry["link"] = member.linkname
+            entries.append(entry)
+            top = name.lstrip("/").split("/", 1)[0]
+            if top not in top_names:
+                top_names.append(top)
+            if is_unsafe(name) or (member.islnk() and is_unsafe(member.linkname)):
+                unsafe.append(name)
+    return entries, top_names, unsafe
+
+
+def write_atomically(path, text):
+    directory = os.path.dirname(path) or "."
+    fd, temporary = tempfile.mkstemp(dir=directory, prefix=".manifest-")
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+
+
+def main():
+    module = AnsibleModule(
+        argument_spec=dict(
+            archive=dict(type="path", required=True),
+            finalize_as=dict(type="path"),
+            manifest=dict(type="path"),
+        ),
+        required_together=[("finalize_as", "manifest")],
+        supports_check_mode=True,
+    )
+    path = module.params["archive"]
+    try:
+        entries, top_names, unsafe = read_archive(path)
+        with open(path, "rb") as stream:
+            archive_sha256 = sha256_of(stream)
+    except (OSError, tarfile.TarError, EOFError) as error:
+        module.fail_json(msg="Cannot read %s: %s" % (path, error))
+
+    files = [entry for entry in entries if entry["type"] == "file"]
+    result = dict(changed=False, members=len(entries), files=len(files),
+                  bytes=sum(entry["size"] for entry in files), top_names=top_names,
+                  unsafe_names=unsafe[:SAMPLE_SIZE], archive_sha256=archive_sha256)
+
+    final = module.params["finalize_as"]
+    if final and not module.check_mode:
+        manifest = {"archive": os.path.basename(final), "archive_sha256": archive_sha256,
+                    "members": entries}
+        write_atomically(module.params["manifest"], json.dumps(manifest, indent=1, ensure_ascii=False) + "\n")
+        os.replace(path, final)
+        result["changed"] = True
+    module.exit_json(**result)
+
+
+if __name__ == "__main__":
+    main()

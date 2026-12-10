@@ -1,5 +1,13 @@
 ---
-contest_managed_accounts: [contestant]
+# One account per contest day, each with a group of the same name whose GID
+# equals the UID. Keep the numbers fixed for the whole contest:
+# create-accounts.yml refuses to renumber an existing account, and
+# remove-user.yml only removes accounts listed here.
+contest_accounts:
+  - {name: day0, uid: 2000}
+  - {name: day1, uid: 2001}
+  - {name: day2, uid: 2002}
+  - {name: day3, uid: 2003}
 
 ufw_management_network: 192.0.2.0/28
 ufw_outbound_rules:
@@ -7,6 +15,10 @@ ufw_outbound_rules:
     port: 443
   - ip: 192.0.2.41
     port: 631
+  # Only with setup-local-dns.yml; setup-hosts-file.yml needs no DNS server.
   - ip: "{{ contest_dns_server }}"
     port: 53
+    proto: udp
+  - ip: "{{ contest_ntp_server }}"
+    port: 123
     proto: udp

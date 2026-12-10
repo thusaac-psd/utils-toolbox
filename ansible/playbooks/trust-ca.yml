@@ -1,0 +1,169 @@
+---
+# Trusts a CA certificate made elsewhere, such as the one that signed the CMS
+# certificate, on contestants and judgehosts: in the system trust store, which
+# curl, the DOMjudge submit client and check.yml's https check use, and on
+# contestants also in Firefox, which on Linux keeps its own store and learns of
+# the CA from its system-wide policies. setup-ca.yml makes and trusts its own CA
+# instead.
+#
+#   -e ca_file=pki/cms.ac/ca.crt   the CA certificate on the controller, PEM; a
+#                                  relative path is taken from the directory
+#                                  ansible-playbook runs in
+#   -e ca_name=cms-ac-ca           the file name it gets on the machines, default
+#                                  trusted-ca; another ca_file under the same
+#                                  name replaces the CA trusted before
+#
+# A rerun repairs a machine left half done, and with check_firefox_url set each
+# machine then opens that page in a headless Firefox, which must accept its
+# certificate.
+- name: Trust a CA certificate
+  hosts: contestants:judgehosts
+  gather_facts: false
+  become: true
+  vars:
+    trust_ca_name: "{{ ca_name | default('trusted-ca') }}"
+    trust_ca_path: "{{ ca_file | default('') | realpath }}"
+    system_ca_path: "/usr/local/share/ca-certificates/{{ trust_ca_name }}.crt"
+    firefox_ca_path: "/etc/firefox/policies/{{ trust_ca_name }}.crt"
+    firefox_policies_path: /etc/firefox/policies/policies.json
+  tasks:
+    - name: Read the CA certificate on the controller
+      ansible.builtin.command:
+        argv: [openssl, x509, -in, "{{ trust_ca_path }}", -noout, -subject, -fingerprint, -sha256,
+               -ext, basicConstraints]
+      delegate_to: localhost
+      become: false
+      run_once: true
+      register: ca_info
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # A server certificate or a file with a private key in it must not be
+    # spread as a CA, and update-ca-certificates reads one certificate per file.
+    - name: Refuse anything but a single CA certificate
+      ansible.builtin.assert:
+        that: ca_problems | length == 0
+        fail_msg: "{{ ca_problems | join('; ') }}"
+        quiet: true
+      vars:
+        ca_text: "{{ lookup('ansible.builtin.file', trust_ca_path, errors='ignore') | default('', true) }}"
+        ca_problems: >-
+          {{ (['pass -e ca_file= with the path of the CA certificate'] if ca_file | default('') | length == 0 else
+              [ca_file ~ ' is not a readable PEM certificate'] if ca_info.rc != 0 else
+              [ca_file ~ ' holds a private key'] if 'PRIVATE KEY' in ca_text else
+              [ca_file ~ ' holds ' ~ ((ca_text.split('BEGIN CERTIFICATE') | length) - 1) ~ ' certificates, not one']
+                if (ca_text.split('BEGIN CERTIFICATE') | length) != 2 else
+              [ca_file ~ ' is not a CA certificate (no CA:TRUE)'] if 'CA:TRUE' not in ca_info.stdout else
+              []) }}
+      run_once: true
+
+    - name: Note the CA's fingerprint
+      ansible.builtin.set_fact:
+        trust_ca_fingerprint: "{{ ca_info.stdout_lines | select('search', '(?i)fingerprint=') | first | split('=') | last | upper }}"
+        trust_ca_subject: "{{ ca_info.stdout_lines | select('match', 'subject') | first | replace('subject=', '') | trim }}"
+      run_once: true
+
+    - name: Add the CA to the system trust store
+      ansible.builtin.copy:
+        src: "{{ trust_ca_path }}"
+        dest: "{{ system_ca_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+      register: system_ca
+
+    - name: Read what the system trust store holds under that name
+      ansible.builtin.command: openssl x509 -in /etc/ssl/certs/{{ trust_ca_name }}.pem -noout -fingerprint -sha256
+      register: store_before
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    # Also when the file was already in place: a run cut off before this step
+    # left the store without it. --fresh drops a CA the file held before.
+    - name: Rebuild the system trust store
+      ansible.builtin.command: update-ca-certificates --fresh
+      when: system_ca is changed or store_before.stdout.split('=') | last | upper != trust_ca_fingerprint
+
+    - name: Check that the system trust store holds the CA
+      ansible.builtin.command: openssl x509 -in /etc/ssl/certs/{{ trust_ca_name }}.pem -noout -fingerprint -sha256
+      register: store_after
+      changed_when: false
+      failed_when: store_after.stdout.split('=') | last | upper != trust_ca_fingerprint
+      when: not ansible_check_mode
+
+    - name: Trust the CA in Firefox
+      when: inventory_hostname in groups['contestants'] | default([])
+      block:
+        - name: Create the Firefox policy directory
+          ansible.builtin.file:
+            path: /etc/firefox/policies
+            state: directory
+            mode: "0755"
+
+        # The Firefox snap can only read files under /etc/firefox/policies.
+        - name: Copy the CA certificate for Firefox
+          ansible.builtin.copy:
+            src: "{{ trust_ca_path }}"
+            dest: "{{ firefox_ca_path }}"
+            owner: root
+            group: root
+            mode: "0644"
+
+        - name: Read the Firefox policies
+          ansible.builtin.slurp:
+            src: "{{ firefox_policies_path }}"
+          register: firefox_policies
+          failed_when: false
+          check_mode: false
+
+        # An empty or missing file counts as no policies: a copy cut off
+        # midway leaves one empty, and Firefox then installs no CA. Other
+        # policies in the file are kept.
+        - name: Refuse a policy file that is not JSON
+          ansible.builtin.assert:
+            that: policies_text | length == 0 or (policies_text[:1] == '{' and policies_text[-1:] == '}')
+            fail_msg: >-
+              {{ firefox_policies_path }} is not a JSON object; fix or remove it, as Firefox ignores it.
+            quiet: true
+          vars:
+            policies_text: "{{ firefox_policies.content | default('') | b64decode | trim }}"
+
+        - name: Add the CA to the Firefox policies, keeping the others
+          ansible.builtin.copy:
+            dest: "{{ firefox_policies_path }}"
+            owner: root
+            group: root
+            mode: "0644"
+            content: "{{ (policies_text if policies_text | length > 0 else '{}') | from_json
+                         | combine(ca_policy, recursive=true, list_merge='append_rp')
+                         | to_nice_json }}\n"
+          vars:
+            policies_text: "{{ firefox_policies.content | default('') | b64decode | trim }}"
+            ca_policy:
+              policies:
+                Certificates:
+                  Install: ["{{ firefox_ca_path }}"]
+
+        - name: Open check_firefox_url in a headless Firefox
+          contest_check_probe:
+            firefox_url: "{{ check_firefox_url }}"
+          register: firefox_probe
+          when: check_firefox_url | default('') | length > 0 and not ansible_check_mode
+
+        - name: Check that Firefox accepts the certificate
+          ansible.builtin.assert:
+            that: firefox_probe.facts.firefox is none
+            fail_msg: "{{ check_firefox_url }}: {{ firefox_probe.facts.firefox }}"
+            quiet: true
+          when: check_firefox_url | default('') | length > 0 and not ansible_check_mode
+
+    - name: Summarize the CA on all machines
+      ansible.builtin.debug:
+        msg: >-
+          {{ ansible_play_hosts | length }} of {{ ansible_play_hosts_all | length }} machines trust
+          {{ trust_ca_subject }} as {{ trust_ca_name }} ({{ trust_ca_fingerprint[:23] }}...){% if
+          ansible_play_hosts_all | difference(ansible_play_hosts) %}; failed or unreachable:
+          {{ ansible_play_hosts_all | difference(ansible_play_hosts) | join(', ') }}{% endif %}.
+      run_once: true
